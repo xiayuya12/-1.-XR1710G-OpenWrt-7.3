@@ -31,17 +31,17 @@ jobs:
         run: |
           git remote add k73 https://github.com/OpenWRT-fanboy/OpenW1700k.git
           git fetch --depth 1 k73 kernel73
-          git checkout k73/kernel73 -- target/linux/generic/config-7.3 target/linux/generic/backport-7.3 target/linux/generic/pending-7.3 target/linux/generic/hack-7.3
-          git checkout k73/kernel73 -- target/linux/airoha include/kernel-7.3 toolchain/kernel-headers
+          FILES_TO_CHECKOUT=$(git ls-tree -r --name-only k73/kernel73 | grep -E '^(target/linux/airoha/|target/linux/generic/.*7\.3|include/kernel-.*|toolchain/kernel-headers/)')
+          echo "$FILES_TO_CHECKOUT" | xargs git checkout k73/kernel73 --
           sed -i 's/KERNEL_TESTING_PATCHVER:=.*/KERNEL_TESTING_PATCHVER:=7.3/' target/linux/airoha/Makefile
 
       - name: 5. 注入三重反雷达扫描机制（RegDB 剥离 DFS + hostapd + mt76）
         working-directory: openwrt
         run: |
-          # 5.1 在 wireless-regdb 编译准备阶段自动剥离 db.txt 中的 DFS 与 NO-IR 标记（最底层双保险）
+          # 5.1 在 wireless-regdb 编译准备阶段自动剥离 db.txt 中的 DFS 与 NO-IR 标记
           sed -i '/Build\/Prepare\/Default/a \\t$(SED) "s/, DFS//g; s/(DFS)//g; s/, NO-IR//g" $(PKG_BUILD_DIR)/db.txt' package/firmware/wireless-regdb/Makefile
 
-          # 5.2 注入 hostapd 层跳过 DFS CAC 扫描等待（确保 5GHz 秒开并立刻加入 MLO 组）
+          # 5.2 注入 hostapd 层跳过 DFS CAC 扫描等待
           mkdir -p package/network/services/hostapd/patches
           cat << 'EOF' > package/network/services/hostapd/patches/999-hostapd-skip-dfs-cac.patch
           --- a/src/ap/dfs.c
@@ -58,7 +58,7 @@ jobs:
            
           EOF
 
-          # 5.3 注入 mt76 驱动层跳过 DFS RDD 雷达指令（若上游行号变更则自动跳过不中断构建）
+          # 5.3 注入 mt76 驱动层跳过 DFS RDD 雷达指令
           mkdir -p package/kernel/mt76/patches
           cat << 'EOF' > package/kernel/mt76/patches/999-mt7996-skip-dfs-radar-cac.patch
           --- a/mt7996/mcu.c
@@ -93,7 +93,7 @@ jobs:
           find dl -size -1024c -exec rm -f {} \;
           make download -j$(nproc)
 
-      - name: 8. 编译完整固件与扩展包（若 mt76 补丁行号漂移则自动移除并依赖 RegDB+hostapd 继续）
+      - name: 8. 编译完整固件与扩展包
         working-directory: openwrt
         run: |
           make -j$(nproc) || {
@@ -111,3 +111,4 @@ jobs:
             openwrt/bin/targets/airoha/an7581/*xr1710g*
             openwrt/bin/targets/airoha/an7581/*imagebuilder*
             openwrt/bin/targets/airoha/an7581/packages/*.apk
+
