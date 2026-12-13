@@ -31,9 +31,10 @@ jobs:
         run: |
           git remote add k73 https://github.com/OpenWRT-fanboy/OpenW1700k.git
           git fetch --depth 1 k73 kernel73
-          FILES_TO_CHECKOUT=$(git ls-tree -r --name-only k73/kernel73 | grep -E '^(target/linux/airoha/|target/linux/generic/.*7\.3|include/kernel-.*|toolchain/kernel-headers/|package/kernel/linux/)')
+          FILES_TO_CHECKOUT=$(git ls-tree -r --name-only k73/kernel73 | grep -E '^(target/linux/airoha/|target/linux/generic/.*7\.3|include/kernel-.*|toolchain/kernel-headers/|package/kernel/linux/|package/kernel/mac80211/)')
           echo "$FILES_TO_CHECKOUT" | xargs git checkout k73/kernel73 --
           sed -i 's/KERNEL_TESTING_PATCHVER:=.*/KERNEL_TESTING_PATCHVER:=7.3/' target/linux/airoha/Makefile
+
 
       - name: 5. 注入三重反雷达扫描机制（RegDB 剥离 DFS + hostapd + mt76）
         working-directory: openwrt
