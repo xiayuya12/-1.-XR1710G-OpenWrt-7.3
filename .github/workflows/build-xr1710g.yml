@@ -32,12 +32,12 @@ jobs:
           git clone --depth 1 https://github.com/openwrt/openwrt.git openwrt
 
       - name: 4. 注入 Linux 7.3 内核及 Airoha/AN7581 7.3 适配树
-    working-directory: openwrt
-    run: |
-      git remote add k73 https://github.com/OpenWRT-fanboy/OpenW1700k.git
-      git fetch --depth 1 k73 kernel73
-      git checkout k73/kernel73 -- target/linux/airoha target/linux/generic
-      git checkout k73/kernel73 -- 'include/kernel-*' 2>/dev/null || true
+        working-directory: openwrt
+        run: |
+          git remote add k73 https://github.com/OpenWRT-fanboy/OpenW1700k.git
+          git fetch --depth 1 k73 kernel73
+          git checkout k73/kernel73 -- target/linux/airoha target/linux/generic
+          git checkout k73/kernel73 -- 'include/kernel-*' 2>/dev/null || true
 
       - name: 5. 注入反雷达扫描机制 (RegDB 剥离 DFS + hostapd 跳过 CAC)
         working-directory: openwrt
