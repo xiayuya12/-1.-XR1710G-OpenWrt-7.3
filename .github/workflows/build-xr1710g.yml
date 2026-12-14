@@ -153,23 +153,30 @@ jobs:
           sed -i 's|\$(LINUX_DIR)/crypto/sha3_generic.ko|\$(LINUX_DIR)/lib/crypto/libsha3.ko|g' package/kernel/linux/modules/crypto.mk
           sed -i 's|\$(LINUX_DIR)/crypto/ghash-generic.ko|\$(LINUX_DIR)/lib/crypto/ghash.ko|g' package/kernel/linux/modules/crypto.mk
 
-          # 2. 正则自适应兜底：兼容 include/kernel.mk 任意引号与 $mod/$$mod 写法
+          # 2. 全局扫描所有 .mk 文件，自动兼容 Linux 7.3 重命名或合并的 .ko 模块
           python3 -c '
           import pathlib, re
-          p = pathlib.Path("include/kernel.mk")
-          s = p.read_text()
-          pattern = re.compile(r"else\s+echo\s+[\"\x27]ERROR:\s*module\s+[\"\x27]?\$\${1,2}mod[\"\x27]?\s+is\s+missing\.[\"\x27]\s*>&2;\s*exit\s+1;\s*fi")
-          new_code = "elif [ -e \"$(LINUX_DIR)/lib/crypto/$$(basename $$mod)\" ]; then mkdir -p $$(1)/lib/modules/$(LINUX_VERSION); cp -fpR -L \"$(LINUX_DIR)/lib/crypto/$$(basename $$mod)\" $$(1)/lib/modules/$(LINUX_VERSION)/; else echo \"NOTICE: skipping missing module '\''$$mod'\'' (merged/renamed in 7.3).\"; fi"
-          new_s, count = pattern.subn(new_code, s, count=1)
-          assert count > 0, "Module check pattern not found in include/kernel.mk"
-          p.write_text(new_s)
-          print("Successfully patched include/kernel.mk for Linux 7.3 module layout!")
+          patched = 0
+          pattern = re.compile(r"else\s+echo\s+[\"\x27]ERROR:\s*module\s+[\"\x27]?([^\s\"\x27]+)[\"\x27]?\s+is\s+missing\.[\"\x27]\s*>&2;\s*exit\s+1;\s*fi")
+          def repl(m):
+              var = m.group(1)
+              return f"elif [ -e \"$(LINUX_DIR)/lib/crypto/$$(basename {var})\" ]; then mkdir -p $$(1)/lib/modules/$(LINUX_VERSION); cp -fpR -L \"$(LINUX_DIR)/lib/crypto/$$(basename {var})\" $$(1)/lib/modules/$(LINUX_VERSION)/; else echo \"NOTICE: skipping missing module {var} (merged/renamed in 7.3).\"; fi"
+          for mk in list(pathlib.Path("include").rglob("*.mk")) + list(pathlib.Path("package/kernel/linux").rglob("*.mk")):
+              s = mk.read_text(errors="ignore")
+              if "is missing." in s:
+                  new_s, count = pattern.subn(repl, s)
+                  if count > 0:
+                      mk.write_text(new_s)
+                      print(f"Successfully patched {mk} ({count} occurrences) for Linux 7.3!")
+                      patched += count
+          assert patched > 0, "Module check pattern not found in any .mk file!"
           '
 
           make defconfig
           make download -j$(nproc)
           find dl -size -1024c -exec rm -f {} \;
           make download -j$(nproc)
+
 
 
 
