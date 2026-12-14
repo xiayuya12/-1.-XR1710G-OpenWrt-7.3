@@ -153,15 +153,16 @@ jobs:
           sed -i 's|\$(LINUX_DIR)/crypto/sha3_generic.ko|\$(LINUX_DIR)/lib/crypto/libsha3.ko|g' package/kernel/linux/modules/crypto.mk
           sed -i 's|\$(LINUX_DIR)/crypto/ghash-generic.ko|\$(LINUX_DIR)/lib/crypto/ghash.ko|g' package/kernel/linux/modules/crypto.mk
 
-          # 2. 兜底保护：若 Linux 7.3 还有其他 crypto/*.ko 被合并进内核或迁入 lib/crypto/，自动兼容不报错中断
+          # 2. 正则自适应兜底：兼容 include/kernel.mk 任意引号与 $mod/$$mod 写法
           python3 -c '
-          import pathlib
+          import pathlib, re
           p = pathlib.Path("include/kernel.mk")
           s = p.read_text()
-          old = "else echo \"ERROR: module '\''$$mod'\'' is missing.\" >&2; exit 1; fi"
-          new = "elif [ -e \"$(LINUX_DIR)/lib/crypto/$$(basename $$mod)\" ]; then mkdir -p $$(1)/lib/modules/$(LINUX_VERSION); cp -fpR -L \"$(LINUX_DIR)/lib/crypto/$$(basename $$mod)\" $$(1)/lib/modules/$(LINUX_VERSION)/; else echo \"NOTICE: skipping missing module '\''$$mod'\'' (merged/renamed in 7.3).\"; fi"
-          assert old in s, "Module check pattern not found in include/kernel.mk"
-          p.write_text(s.replace(old, new, 1))
+          pattern = re.compile(r"else\s+echo\s+[\"\x27]ERROR:\s*module\s+[\"\x27]?\$\${1,2}mod[\"\x27]?\s+is\s+missing\.[\"\x27]\s*>&2;\s*exit\s+1;\s*fi")
+          new_code = "elif [ -e \"$(LINUX_DIR)/lib/crypto/$$(basename $$mod)\" ]; then mkdir -p $$(1)/lib/modules/$(LINUX_VERSION); cp -fpR -L \"$(LINUX_DIR)/lib/crypto/$$(basename $$mod)\" $$(1)/lib/modules/$(LINUX_VERSION)/; else echo \"NOTICE: skipping missing module '\''$$mod'\'' (merged/renamed in 7.3).\"; fi"
+          new_s, count = pattern.subn(new_code, s, count=1)
+          assert count > 0, "Module check pattern not found in include/kernel.mk"
+          p.write_text(new_s)
           print("Successfully patched include/kernel.mk for Linux 7.3 module layout!")
           '
 
@@ -169,6 +170,7 @@ jobs:
           make download -j$(nproc)
           find dl -size -1024c -exec rm -f {} \;
           make download -j$(nproc)
+
 
 
 
