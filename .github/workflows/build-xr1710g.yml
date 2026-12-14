@@ -34,6 +34,8 @@ jobs:
           FILES_TO_CHECKOUT=$(git ls-tree -r --name-only k73/kernel73 | grep -E '^(target/linux/airoha/|target/linux/generic/.*7\.3|include/kernel-.*|toolchain/kernel-headers/|package/kernel/linux/|package/kernel/mac80211/)')
           echo "$FILES_TO_CHECKOUT" | xargs git checkout k73/kernel73 --
           sed -i 's/KERNEL_TESTING_PATCHVER:=.*/KERNEL_TESTING_PATCHVER:=7.3/' target/linux/airoha/Makefile
+          sed -i 's/-Wno-graph_child_address//g' include/image.mk
+
 
 
       - name: 5. 注入三重反雷达扫描机制（RegDB 剥离 DFS + hostapd + mt76）
