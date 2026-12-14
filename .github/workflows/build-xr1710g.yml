@@ -42,22 +42,8 @@ jobs:
           # 5.1 在 wireless-regdb 编译准备阶段自动剥离 db.txt 中的 DFS 与 NO-IR 标记
           sed -i '/Build\/Prepare\/Default/a \\t$(SED) "s/, DFS//g; s/(DFS)//g; s/, NO-IR//g" $(PKG_BUILD_DIR)/db.txt' package/firmware/wireless-regdb/Makefile
 
-          # 5.2 注入 hostapd 层跳过 DFS CAC 扫描等待
-          mkdir -p package/network/services/hostapd/patches
-          cat << 'EOF' > package/network/services/hostapd/patches/999-hostapd-skip-dfs-cac.patch
-          --- a/src/ap/dfs.c
-          +++ b/src/ap/dfs.c
-          @@ -940,6 +940,8 @@ int hostapd_handle_dfs(struct hostapd_iface *iface)
-           	int res, n_chans, n_chans1, start_chan_idx, start_chan_idx1;
-           	int skip_radar = 0;
-           
-          +	/* Force skip DFS CAC scan */
-          +	return 1;
-          +
-           	if (is_6ghz_freq(iface->freq))
-           		return 1;
-           
-          EOF
+          # 5.2 在 hostapd 编译准备阶段直接向 src/ap/dfs.c 的 hostapd_handle_dfs() 入口注入跳过逻辑（免行号依赖）
+          sed -i '/Build\/Prepare\/Default/a \\t$(SED) "/^int hostapd_handle_dfs(/,/{/ s/{/{\\n\\treturn 1;/" $(PKG_BUILD_DIR)/src/ap/dfs.c' package/network/services/hostapd/Makefile
 
           # 5.3 注入 mt76 驱动层跳过 DFS RDD 雷达指令
           mkdir -p package/kernel/mt76/patches
@@ -78,6 +64,7 @@ jobs:
            		u8 rdd_rx_sel;
            		u8 val;
           EOF
+
 
       - name: 6. 更新并安装全部官方 Feeds
         working-directory: openwrt
