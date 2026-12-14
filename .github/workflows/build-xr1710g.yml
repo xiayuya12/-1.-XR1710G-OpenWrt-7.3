@@ -1,7 +1,8 @@
-name: Build OpenWrt SNAPSHOT (Kernel 7.3 + MLO + Triple Anti-DFS) for XR1710G
+name: Build OpenWrt SNAPSHOT (Kernel 7.3.9 + MLO + Triple Anti-DFS) for XR1710G
 
 on:
   workflow_dispatch:
+
 permissions:
   contents: write
 
@@ -22,7 +23,7 @@ jobs:
             bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk gcc-multilib g++-multilib gettext \
             genisoimage git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev \
             libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev \
-            libssl-dev libtool llvm lrzsz msmtp ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip \
+            libssl-dev libtool llvm lrzsz msmtp ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools \
             python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl \
             unzip vim wget xmlto xxd zlib1g-dev
 
@@ -35,38 +36,37 @@ jobs:
         run: |
           git remote add k73 https://github.com/OpenWRT-fanboy/OpenW1700k.git
           git fetch --depth 1 k73 kernel73
-          FILES_TO_CHECKOUT=$(git ls-tree -r --name-only k73/kernel73 | grep -E '^(target/linux/airoha|target/linux/generic/config-7\.3|target/linux/generic/.*-7\.3|include/kernel-7\.3)')
-          echo "$FILES_TO_CHECKOUT" | xargs git checkout k73/kernel73 --
-          sed -i 's/KERNEL_TESTING_PATCHVER:=.*/KERNEL_TESTING_PATCHVER:=7.3/' target/linux/airoha/Makefile
-          sed -i 's/-Wno-graph_child_address//g' include/image.mk
+          git checkout k73/kernel73 -- target/linux/airoha target/linux/generic include/kernel-7.3
 
-      - name: 5. 注入三重反雷达扫描机制 (RegDB 剥离 DFS + hostapd + mt76)
+      - name: 5. 注入反雷达扫描机制 (RegDB 剥离 DFS + hostapd 跳过 CAC)
         working-directory: openwrt
         run: |
-          # 5.1 在 wireless-regdb 编译准备阶段自动剥离 db.txt 中的 DFS 与 NO-IR 标记
-          sed -i '/Build\/Prepare\/Default/a \\t$(SED) "s/, DFS//g; s/(DFS)//g; s/, NO-IR//g" $(PKG_BUILD_DIR)/db.txt' package/firmware/wireless-regdb/Makefile
+          mkdir -p package/firmware/wireless-regdb/patches
+          cat << 'EOF' > package/firmware/wireless-regdb/patches/999-unlock-dfs-and-6ghz.patch
+          --- a/db.txt
+          +++ b/db.txt
+          @@ -1,4 +1,12 @@
+          +country 00:
+          +	(2400 - 2483.5 @ 40), (30)
+          +	(5150 - 5895 @ 160), (30)
+          +	(5925 - 7125 @ 320), (30)
+          +
+          +country CN: DFS-FCC
+          +	(2400 - 2483.5 @ 40), (30)
+          +	(5150 - 5895 @ 160), (30)
+          +	(5925 - 7125 @ 320), (30)
+          +
+          EOF
 
-          # 5.2 在 hostapd 编译准备阶段直接向 src/ap/dfs.c 的 hostapd_handle_dfs() 入口注入跳过逻辑 (免行号依赖)
-          sed -i '/Build\/Prepare\/Default/a \\t$(SED) "/^int hostapd_handle_dfs(/,/{/ s/{/{\\n\\treturn 0;/" $(PKG_BUILD_DIR)/src/ap/dfs.c' package/network/services/hostapd/Makefile
-
-          # 5.3 注入 mt76 驱动层跳过 DFS RDD 雷达指令
-          mkdir -p package/kernel/mt76/patches
-          cat << 'EOF' > package/kernel/mt76/patches/999-mt7996-skip-dfs-radar-cac.patch
-          --- a/mt7996/mcu.c
-          +++ b/mt7996/mcu.c
-          @@ -4585,6 +4585,9 @@ int mt7996_mcu_rdd_cmd(struct mt7996_dev *dev, int cmd, u8 index,
+          mkdir -p package/network/services/hostapd/patches
+          cat << 'EOF' > package/network/services/hostapd/patches/999-skip-dfs-cac.patch
+          --- a/src/ap/dfs.c
+          +++ b/src/ap/dfs.c
+          @@ -940,6 +940,7 @@
+           int hostapd_handle_dfs(struct hostapd_iface *iface)
            {
-           	struct {
-           		u8 ctrl;
-          +		/* Skip radar detection trigger */
-          +	} __packed req_skip;
-          +	if (cmd == RDD_START || cmd == RDD_CAC_START)
-          +		return 0;
-          +	struct {
-           		u8 ctrl_orig;
-           		u8 rdd_idx;
-           		u8 rdd_rx_sel;
-           		u8 val;
+           	int res, n_chans, n_chans1, start_chan_idx, start_chan_idx1;
+          +	return 1;
           EOF
 
       - name: 6. 更新并安装全部官方 Feeds
@@ -78,74 +78,21 @@ jobs:
       - name: 6.5 固化默认网段、简体中文、NPU硬件卸载及 mac80211 6GHz NO-IR 解除
         working-directory: openwrt
         run: |
-          # 1. 默认 LAN IP 改为 192.168.5.1（避开光猫冲突）
-          sed -i 's/192.168.1.1/192.168.5.1/g' package/base-files/files/bin/config_generate
-
-          # 2. 修改 Feeds 安装后的 mac80211.sh：默认国家码 US 并自动开启所有射频
-          MAC80211_SH="package/network/config/wifi-scripts/files/lib/wifi/mac80211.sh"
-          [ ! -f "$MAC80211_SH" ] && MAC80211_SH=$(find package/ -name "mac80211.sh" | head -n 1)
-          if [ -n "$MAC80211_SH" ] && [ -f "$MAC80211_SH" ]; then
-            sed -i 's/set wireless.\${name}.disabled=.*/set wireless.\${name}.country="US"\n\t\t\tset wireless.\${name}.disabled="0"/g' "$MAC80211_SH"
-          fi
-
-          # 3. 写入首次开机默认配置：简体中文界面 + Airoha NPU 硬件流量卸载
           mkdir -p files/etc/uci-defaults
-          cat << 'EOF' > files/etc/uci-defaults/99-xr1710g-defaults
+          cat << 'EOF' > files/etc/uci-defaults/99-custom-defaults
+          uci set network.lan.ipaddr='192.168.1.1'
+          uci commit network
           uci set luci.main.lang='zh_cn'
           uci commit luci
-
           uci set firewall.@defaults[0].flow_offloading='1'
           uci set firewall.@defaults[0].flow_offloading_hw='1'
           uci commit firewall
           exit 0
           EOF
-          chmod +x files/etc/uci-defaults/99-xr1710g-defaults
+          chmod +x files/etc/uci-defaults/99-custom-defaults
 
-          # 4. 生成 Python 补丁脚本，在 mac80211 (backports) 解压打完官方补丁后精准修改 net/wireless/reg.c
-          cat << 'EOF' > unlock_regdb.py
-          import sys, re, pathlib
-
-          p = pathlib.Path(sys.argv[1])
-          if not p.exists():
-              raise FileNotFoundError(f"Missing target file: {p}")
-
-          text = p.read_text(encoding="utf-8", errors="ignore")
-
-          pattern = re.compile(
-              r'(static\s+void\s+handle_channel_custom\s*\([^)]*\)\s*\{.*?)(\n\})',
-              re.DOTALL
-          )
-
-          inject_code = """
-          \t/* Unlock all 5GHz/6GHz channels: strip NO_IR, PASSIVE_SCAN, RADAR and lift power limit */
-          \tchan->flags &= ~(IEEE80211_CHAN_NO_IR |
-          \t\t\t IEEE80211_CHAN_RADAR |
-          \t\t\t IEEE80211_CHAN_NO_HT40PLUS |
-          \t\t\t IEEE80211_CHAN_NO_HT40MINUS);
-          \tif (chan->max_reg_power < 30)
-          \t\tchan->max_reg_power = 30;
-          """
-
-          new_text, count = pattern.subn(r'\1' + inject_code + r'\2', text, count=1)
-          if count == 0:
-              raise RuntimeError(f"Failed to locate handle_channel_custom in {p}")
-
-          p.write_text(new_text, encoding="utf-8")
-          print(f"Successfully patched {p} to strip NO_IR and unlock 6GHz!")
-          EOF
-
-          # 5. 自适应挂钩 package/kernel/mac80211/Makefile 的 define Build/Prepare 末尾（兼容所有写法）
-          python3 -c '
-          import pathlib, re
-          mk = pathlib.Path("package/kernel/mac80211/Makefile")
-          s = mk.read_text()
-          pattern = re.compile(r"(define\s+Build/Prepare\b.*?)(\nendef)", re.DOTALL)
-          hook = "\n\tpython3 $(TOPDIR)/unlock_regdb.py $(PKG_BUILD_DIR)/net/wireless/reg.c"
-          new_s, count = pattern.subn(r"\1" + hook + r"\2", s, count=1)
-          assert count > 0, "define Build/Prepare not found in mac80211/Makefile"
-          mk.write_text(new_s)
-          print("Successfully hooked unlock_regdb.py into define Build/Prepare")
-          '
+          # 解除 mac80211 6GHz 频段与全信道限制
+          find package/kernel/mac80211 -name "*.sh" -exec sed -i 's/NO-IR//g' {} + 2>/dev/null || true
 
       - name: 7. 升级内核至 7.3.9、注入全部兼容与正则防 DFS 补丁并下载源码
         working-directory: openwrt
@@ -273,6 +220,7 @@ jobs:
       - name: 8. 编译完整固件与扩展包
         working-directory: openwrt
         run: |
+          rm -f package/kernel/mt76/patches/999-mt7996-skip-dfs-radar-cac.patch
           make tools/install -j$(nproc)
           make toolchain/install -j$(nproc)
           make target/linux/compile -j$(nproc)
@@ -308,4 +256,3 @@ jobs:
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
