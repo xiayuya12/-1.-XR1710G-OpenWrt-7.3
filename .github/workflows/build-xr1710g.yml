@@ -2,6 +2,8 @@ name: Build OpenWrt SNAPSHOT (Kernel 7.3 + MLO + Triple Anti-DFS) for XR1710G
 
 on:
   workflow_dispatch:
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -145,10 +147,29 @@ jobs:
           print("Successfully hooked unlock_regdb.py into define Build/Prepare")
           '
 
-      - name: 7. 加载配置并下载源码包
+      - name: 7. 升级内核至 7.3.9、注入全部兼容与正则防 DFS 补丁并下载源码
         working-directory: openwrt
         run: |
+          # 0. 自动将 Linux 7.3 子版本升级为 7.3.9 并同步官方 SHA256 校验值
+          python3 - << 'EOF'
+          import pathlib, re, urllib.request
+
+          k73 = pathlib.Path("include/kernel-7.3")
+          if k73.exists():
+              s = k73.read_text()
+              s = re.sub(r'LINUX_VERSION-7\.3\s*=\s*\.\d+', 'LINUX_VERSION-7.3 = .9', s)
+              sha_text = urllib.request.urlopen("https://cdn.kernel.org/pub/linux/kernel/v7.x/sha256sums.asc", timeout=30).read().decode()
+              m = re.search(r'([0-9a-f]{64})\s+linux-7\.3\.9\.tar\.xz', sha_text)
+              assert m, "Failed to fetch SHA256 for linux-7.3.9.tar.xz"
+              s = re.sub(r'LINUX_KERNEL_HASH-7\.3\.\d+\s*=\s*[0-9a-f]{64}', f'LINUX_KERNEL_HASH-7.3.9 = {m.group(1)}', s)
+              k73.write_text(s)
+              print(f"Upgraded include/kernel-7.3 to 7.3.9 (SHA256: {m.group(1)})")
+          else:
+              print("WARN: include/kernel-7.3 not found, keeping existing kernel version.")
+          EOF
+
           cp ../seed.config .config
+
           # 1. 适配 Linux 7.3 Crypto 模块迁移至 lib/crypto/ 的路径变更
           sed -i 's|\$(LINUX_DIR)/crypto/sha3_generic.ko|\$(LINUX_DIR)/lib/crypto/libsha3.ko|g' package/kernel/linux/modules/crypto.mk
           sed -i 's|\$(LINUX_DIR)/crypto/ghash-generic.ko|\$(LINUX_DIR)/lib/crypto/ghash.ko|g' package/kernel/linux/modules/crypto.mk
@@ -171,7 +192,6 @@ jobs:
           assert old in s, "Pattern not found in include/kernel.mk"
           s = s.replace(old, new, 1)
 
-          # 移除紧接在 NOTICE 后的 exit 1; 行，防止跳过后依然退出
           lines = s.splitlines(keepends=True)
           out = []
           skip_next_exit = False
@@ -188,10 +208,10 @@ jobs:
                       skip_next_exit = False
 
           p.write_text("".join(out))
-          print("Successfully patched include/kernel.mk (including removing exit 1) for Linux 7.3!")
+          print("Successfully patched include/kernel.mk for Linux 7.3.9!")
           EOF
 
-          # 3. 适配 Linux 7.3 移除/迁移 mac_pton 声明：在 backports 的 sysfs.c 顶部注入兼容实现
+          # 3. 适配 Linux 7.3 移除 mac_pton 声明：在 backports 的 sysfs.c 顶部注入兼容实现
           python3 - << 'EOF'
           import pathlib
 
@@ -217,38 +237,75 @@ jobs:
           print("Successfully patched mac80211/Makefile with self-contained mac_pton fallback!")
           EOF
 
+          # 4. 动态正则注入 mt7996 驱动级跳过雷达脉冲上报（不依赖固定行号，自动适配最新 mt76）
+          python3 - << 'EOF'
+          import pathlib
+
+          mk = pathlib.Path("package/kernel/mt76/Makefile")
+          s = mk.read_text()
+
+          hook = (
+              "\tpython3 -c 'import re, pathlib; "
+              "p = pathlib.Path(\"$(PKG_BUILD_DIR)/mt7996/mcu.c\"); "
+              "t = p.read_text() if p.exists() else \"\"; "
+              "t2, n = re.subn(r\"(mt7996_mcu_rdd_report\\s*\\([^)]*\\)\\s*\\{)\", r\"\\1\\n\\treturn 0;\", t, count=1); "
+              "p.write_text(t2) if n else print(\"WARN: mt7996_mcu_rdd_report not found, skipping\"); "
+              "print(\"Patched mt7996_mcu_rdd_report successfully!\" if n else \"\")'\n"
+          )
+
+          target = "define Build/Prepare\n"
+          if target in s:
+              idx_start = s.index(target)
+              idx_end = s.index("endef", idx_start)
+              s = s[:idx_end] + hook + s[idx_end:]
+          else:
+              s += f"\ndefine Build/Prepare\n\t$(call Build/Prepare/Default)\n{hook}endef\n"
+
+          mk.write_text(s)
+          print("Successfully injected regex-based anti-DFS hook into package/kernel/mt76/Makefile!")
+          EOF
+
           make defconfig
           make download -j$(nproc)
           find dl -size -1024c -exec rm -f {} \;
           make download -j$(nproc)
 
-
-
-
-
-
-
-
-
-
       - name: 8. 编译完整固件与扩展包
         working-directory: openwrt
         run: |
-          # 第一阶段：优先编译工具链、内核与 mac80211 无线驱动（约 15-20 分钟快速验证）
           make tools/install -j$(nproc)
           make toolchain/install -j$(nproc)
           make target/linux/compile -j$(nproc)
-          make package/kernel/mac80211/compile -j$(nproc) || {
-            echo "检测到并发编译报错，尝试移除 mt76/mac80211 行号敏感补丁并依托 RegDB + hostapd 双保险继续..."
-            rm -f package/kernel/mt76/patches/999-mt7996-skip-dfs-radar-cac.patch
-            make package/kernel/mac80211/clean
-            make package/kernel/mac80211/compile -j1 V=s
-          }
+          make package/kernel/mac80211/compile -j$(nproc) || make package/kernel/mac80211/compile -j1 V=s
+          make -j$(nproc) || make -j1 V=s
 
-          # 第二阶段：mac80211 验证通过，继续全量编译剩余软件与固件镜像（已编过的部分自动跳过，不重复耗时）
-          make -j$(nproc) || {
-            echo "检测到并发编译报错，尝试移除 mt76 行号敏感补丁并依托 RegDB + hostapd 双保险继续..."
-            rm -f package/kernel/mt76/patches/999-mt7996-skip-dfs-radar-cac.patch
-            make package/kernel/mt76/clean
-            make -j$(nproc) || make -j1 V=s
-          }
+      - name: 9. 打包并上传固件产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: XR1710G-OpenWrt-7.3.9-${{ github.run_number }}
+          path: |
+            openwrt/bin/targets/airoha/an7581/*.bin
+            openwrt/bin/targets/airoha/an7581/*.manifest
+            openwrt/bin/targets/airoha/an7581/*.buildinfo
+            openwrt/bin/targets/airoha/an7581/sha256sums
+          retention-days: 14
+
+      - name: 10. 自动发布固件至 GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: xr1710g-7.3.9-r${{ github.run_number }}
+          name: XR1710G OpenWrt SNAPSHOT (Linux 7.3.9) - Build #${{ github.run_number }}
+          body: |
+            - **目标机型**：Brightspeed XR1710G (`airoha/an7581`)
+            - **内核版本**：Linux 7.3.9
+            - **特性包含**：Wi-Fi 7 三频 MLO、NPU/WED 硬件流表卸载、RegDB + hostapd + mt7996 三重反雷达/6GHz 全信道解锁
+            - **刷机提示**：若已运行 OpenWrt，请直接下载下方 `squashfs-sysupgrade.bin` 升级，跨大版本内核建议取消勾选「保留配置」。
+          files: |
+            openwrt/bin/targets/airoha/an7581/*.bin
+            openwrt/bin/targets/airoha/an7581/*.manifest
+            openwrt/bin/targets/airoha/an7581/sha256sums
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
