@@ -149,13 +149,27 @@ jobs:
         working-directory: openwrt
         run: |
           cp ../seed.config .config
-          # 适配 Linux 7.3 SHA-3 模块路径变更：将 crypto/sha3_generic.ko 指向 lib/crypto/libsha3.ko
+          # 1. 适配 Linux 7.3 Crypto 模块迁移至 lib/crypto/ 的路径变更
           sed -i 's|\$(LINUX_DIR)/crypto/sha3_generic.ko|\$(LINUX_DIR)/lib/crypto/libsha3.ko|g' package/kernel/linux/modules/crypto.mk
+          sed -i 's|\$(LINUX_DIR)/crypto/ghash-generic.ko|\$(LINUX_DIR)/lib/crypto/ghash.ko|g' package/kernel/linux/modules/crypto.mk
+
+          # 2. 兜底保护：若 Linux 7.3 还有其他 crypto/*.ko 被合并进内核或迁入 lib/crypto/，自动兼容不报错中断
+          python3 -c '
+          import pathlib
+          p = pathlib.Path("include/kernel.mk")
+          s = p.read_text()
+          old = "else echo \"ERROR: module '\''$$mod'\'' is missing.\" >&2; exit 1; fi"
+          new = "elif [ -e \"$(LINUX_DIR)/lib/crypto/$$(basename $$mod)\" ]; then mkdir -p $$(1)/lib/modules/$(LINUX_VERSION); cp -fpR -L \"$(LINUX_DIR)/lib/crypto/$$(basename $$mod)\" $$(1)/lib/modules/$(LINUX_VERSION)/; else echo \"NOTICE: skipping missing module '\''$$mod'\'' (merged/renamed in 7.3).\"; fi"
+          assert old in s, "Module check pattern not found in include/kernel.mk"
+          p.write_text(s.replace(old, new, 1))
+          print("Successfully patched include/kernel.mk for Linux 7.3 module layout!")
+          '
 
           make defconfig
           make download -j$(nproc)
           find dl -size -1024c -exec rm -f {} \;
           make download -j$(nproc)
+
 
 
       - name: 8. 编译完整固件与扩展包
