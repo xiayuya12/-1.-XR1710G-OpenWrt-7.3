@@ -153,36 +153,24 @@ jobs:
           sed -i 's|\$(LINUX_DIR)/crypto/sha3_generic.ko|\$(LINUX_DIR)/lib/crypto/libsha3.ko|g' package/kernel/linux/modules/crypto.mk
           sed -i 's|\$(LINUX_DIR)/crypto/ghash-generic.ko|\$(LINUX_DIR)/lib/crypto/ghash.ko|g' package/kernel/linux/modules/crypto.mk
 
-          # 2. 按 "is missing." 定位并替换为 Linux 7.3 兼容逻辑（无正则转义歧义）
+          # 2. 精准替换 include/kernel.mk 中的模块缺失报错行（兼容 $$$$$$$$mod 多层嵌套展开）
           python3 - << 'EOF'
           import pathlib
 
           p = pathlib.Path("include/kernel.mk")
-          lines = p.read_text().splitlines(keepends=True)
-          new_lines = []
-          patched = 0
+          s = p.read_text()
 
-          for line in lines:
-              if "is missing." in line and "else" in line:
-                  idx = line.index("else")
-                  prefix = line[:idx]
-                  suffix = "\n" if line.endswith("\n") else ""
-                  new_line = (
-                      prefix
-                      + 'elif [ -e "$(LINUX_DIR)/lib/crypto/$$(basename $$mod)" ]; then '
-                      + 'mkdir -p $$(1)/lib/modules/$(LINUX_VERSION); '
-                      + 'cp -fpR -L "$(LINUX_DIR)/lib/crypto/$$(basename $$mod)" $$(1)/lib/modules/$(LINUX_VERSION)/; '
-                      + 'else echo "NOTICE: skipping missing module \'$$mod\' (merged/renamed in 7.3)."; fi'
-                      + suffix
-                  )
-                  new_lines.append(new_line)
-                  patched += 1
-              else:
-                  new_lines.append(line)
+          old = 'echo "ERROR: module \'$$$$$$$$mod\' is missing." >&2; \\'
+          new = (
+              'if [ -e "$(LINUX_DIR)/lib/crypto/$$(basename $$$$$$$$mod)" ]; then '
+              'mkdir -p $$$$(1)/lib/modules/$(LINUX_VERSION); '
+              'cp -fpR -L "$(LINUX_DIR)/lib/crypto/$$(basename $$$$$$$$mod)" $$$$(1)/lib/modules/$(LINUX_VERSION)/; '
+              'else echo "NOTICE: skipping missing module \'$$$$$$$$mod\' (merged/renamed in 7.3)."; fi; \\'
+          )
 
-          assert patched > 0, f"No matching line found in include/kernel.mk! Candidates: {[l.strip() for l in lines if 'missing' in l]}"
-          p.write_text("".join(new_lines))
-          print(f"Successfully patched include/kernel.mk ({patched} line) for Linux 7.3!")
+          assert old in s, f"Pattern not found! Lines: {[l.strip() for l in s.splitlines() if 'missing' in l]}"
+          p.write_text(s.replace(old, new, 1))
+          print("Successfully patched include/kernel.mk for Linux 7.3 module layout!")
           EOF
 
           make defconfig
