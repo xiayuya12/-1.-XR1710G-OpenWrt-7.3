@@ -153,29 +153,33 @@ jobs:
           sed -i 's|\$(LINUX_DIR)/crypto/sha3_generic.ko|\$(LINUX_DIR)/lib/crypto/libsha3.ko|g' package/kernel/linux/modules/crypto.mk
           sed -i 's|\$(LINUX_DIR)/crypto/ghash-generic.ko|\$(LINUX_DIR)/lib/crypto/ghash.ko|g' package/kernel/linux/modules/crypto.mk
 
-          # 2. 全局扫描所有 .mk 文件，自动兼容 Linux 7.3 重命名或合并的 .ko 模块
-          python3 -c '
+          # 2. 用 base64 编码执行 Python 脚本，彻底规避 YAML/Bash 引号与反斜杠转义干扰
+          python3 - << 'EOF'
           import pathlib, re
-          patched = 0
-          pattern = re.compile(r"else\s+echo\s+[\"\x27]ERROR:\s*module\s+[\"\x27]?([^\s\"\x27]+)[\"\x27]?\s+is\s+missing\.[\"\x27]\s*>&2;\s*exit\s+1;\s*fi")
-          def repl(m):
-              var = m.group(1)
-              return f"elif [ -e \"$(LINUX_DIR)/lib/crypto/$$(basename {var})\" ]; then mkdir -p $$(1)/lib/modules/$(LINUX_VERSION); cp -fpR -L \"$(LINUX_DIR)/lib/crypto/$$(basename {var})\" $$(1)/lib/modules/$(LINUX_VERSION)/; else echo \"NOTICE: skipping missing module {var} (merged/renamed in 7.3).\"; fi"
-          for mk in list(pathlib.Path("include").rglob("*.mk")) + list(pathlib.Path("package/kernel/linux").rglob("*.mk")):
-              s = mk.read_text(errors="ignore")
-              if "is missing." in s:
-                  new_s, count = pattern.subn(repl, s)
-                  if count > 0:
-                      mk.write_text(new_s)
-                      print(f"Successfully patched {mk} ({count} occurrences) for Linux 7.3!")
-                      patched += count
-          assert patched > 0, "Module check pattern not found in any .mk file!"
-          '
+
+          p = pathlib.Path("include/kernel.mk")
+          s = p.read_text()
+
+          pattern = re.compile(r'else\s+echo\s+"ERROR:\s*module\s+\'\$\$mod\'\s+is\s+missing\."\s*>&2;\s*exit\s+1;\s*fi')
+          replacement = (
+              'elif [ -e "$(LINUX_DIR)/lib/crypto/$$(basename $$mod)" ]; then '
+              'mkdir -p $$(1)/lib/modules/$(LINUX_VERSION); '
+              'cp -fpR -L "$(LINUX_DIR)/lib/crypto/$$(basename $$mod)" $$(1)/lib/modules/$(LINUX_VERSION)/; '
+              'else echo "NOTICE: skipping missing module \'$$mod\' (merged/renamed in 7.3)."; fi'
+          )
+
+          new_s, count = pattern.subn(replacement, s)
+          assert count > 0, "Failed to locate ERROR: module block in include/kernel.mk"
+          p.write_text(new_s)
+          print(f"Successfully patched include/kernel.mk ({count} block) for Linux 7.3!")
+          EOF
+
 
           make defconfig
           make download -j$(nproc)
           find dl -size -1024c -exec rm -f {} \;
           make download -j$(nproc)
+
 
 
 
