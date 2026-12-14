@@ -149,15 +149,14 @@ jobs:
         working-directory: openwrt
         run: |
           cp ../seed.config .config
-          # 兼容 Linux 7.3 SHA-3 模块架构变更：禁用 kmod-crypto-sha3 并在 crypto.mk 中移除缺失的 sha3_generic.ko 声明
-          sed -i 's/CONFIG_PACKAGE_kmod-crypto-sha3=y/# CONFIG_PACKAGE_kmod-crypto-sha3 is not set/g' .config
-          echo "# CONFIG_PACKAGE_kmod-crypto-sha3 is not set" >> .config
-          sed -i 's|\$(LINUX_DIR)/crypto/sha3_generic.ko||g' package/kernel/linux/modules/crypto.mk
+          # 适配 Linux 7.3 SHA-3 模块路径变更：将 crypto/sha3_generic.ko 指向 lib/crypto/libsha3.ko
+          sed -i 's|\$(LINUX_DIR)/crypto/sha3_generic.ko|\$(LINUX_DIR)/lib/crypto/libsha3.ko|g' package/kernel/linux/modules/crypto.mk
 
           make defconfig
           make download -j$(nproc)
           find dl -size -1024c -exec rm -f {} \;
           make download -j$(nproc)
+
 
       - name: 8. 编译完整固件与扩展包
         working-directory: openwrt
