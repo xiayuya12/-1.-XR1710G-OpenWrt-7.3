@@ -191,27 +191,37 @@ jobs:
           print("Successfully patched include/kernel.mk (including removing exit 1) for Linux 7.3!")
           EOF
 
-          # 3. 适配 Linux 7.3 头文件拆分：为 backports-7.2 的 sysfs.c 补充 <linux/etherdevice.h>（提供 mac_pton 声明）
+          # 3. 适配 Linux 7.3 移除/迁移 mac_pton 声明：在 backports 的 sysfs.c 顶部注入兼容实现
           python3 - << 'EOF'
           import pathlib
 
           mk = pathlib.Path("package/kernel/mac80211/Makefile")
           s = mk.read_text()
           target = "define Build/Prepare\n"
-          patch_cmd = "\t$(SED) '1i #include <linux/etherdevice.h>' $(PKG_BUILD_DIR)/net/wireless/sysfs.c\n"
+          patch_cmd = (
+              "\t$(SED) '1i #include <linux/etherdevice.h>\\n"
+              "#ifndef mac_pton\\n"
+              "static inline int backport_mac_pton(const char *s, u8 *mac) { "
+              "unsigned int b[6]; "
+              "if (sscanf(s, \"%2x:%2x:%2x:%2x:%2x:%2x\", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) return 0; "
+              "for (int i = 0; i < 6; i++) mac[i] = (u8)b[i]; return 1; }\\n"
+              "#define mac_pton backport_mac_pton\\n"
+              "#endif' $(PKG_BUILD_DIR)/net/wireless/sysfs.c\n"
+          )
 
           assert target in s, "define Build/Prepare not found in package/kernel/mac80211/Makefile"
           idx_start = s.index(target)
           idx_end = s.index("endef", idx_start)
           s = s[:idx_end] + patch_cmd + s[idx_end:]
           mk.write_text(s)
-          print("Successfully patched mac80211/Makefile to include <linux/etherdevice.h> in sysfs.c!")
+          print("Successfully patched mac80211/Makefile with self-contained mac_pton fallback!")
           EOF
 
           make defconfig
           make download -j$(nproc)
           find dl -size -1024c -exec rm -f {} \;
           make download -j$(nproc)
+
 
 
 
