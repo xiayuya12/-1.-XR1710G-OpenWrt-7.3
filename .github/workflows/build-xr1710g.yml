@@ -12,13 +12,13 @@ jobs:
 
       - name: 2. 清理磁盘空间并安装官方编译依赖
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
           sudo apt-get update
           sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
             bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk gcc-multilib g++-multilib gettext \
             genisoimage git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev \
             libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev \
-            libssl-dev libtool llvm lrzsz msmtp ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools \
+            libssl-dev libtool llvm lrzsz msmtp ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip \
             python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl \
             unzip vim wget xmlto xxd zlib1g-dev
 
@@ -31,21 +31,19 @@ jobs:
         run: |
           git remote add k73 https://github.com/OpenWRT-fanboy/OpenW1700k.git
           git fetch --depth 1 k73 kernel73
-          FILES_TO_CHECKOUT=$(git ls-tree -r --name-only k73/kernel73 | grep -E '^(target/linux/airoha/|target/linux/generic/.*7\.3|include/kernel-.*|toolchain/kernel-headers/|package/kernel/linux/|package/kernel/mac80211/)')
+          FILES_TO_CHECKOUT=$(git ls-tree -r --name-only k73/kernel73 | grep -E '^(target/linux/airoha|target/linux/generic/config-7\.3|target/linux/generic/.*-7\.3|include/kernel-7\.3)')
           echo "$FILES_TO_CHECKOUT" | xargs git checkout k73/kernel73 --
           sed -i 's/KERNEL_TESTING_PATCHVER:=.*/KERNEL_TESTING_PATCHVER:=7.3/' target/linux/airoha/Makefile
           sed -i 's/-Wno-graph_child_address//g' include/image.mk
 
-
-
-      - name: 5. 注入三重反雷达扫描机制（RegDB 剥离 DFS + hostapd + mt76）
+      - name: 5. 注入三重反雷达扫描机制 (RegDB 剥离 DFS + hostapd + mt76)
         working-directory: openwrt
         run: |
           # 5.1 在 wireless-regdb 编译准备阶段自动剥离 db.txt 中的 DFS 与 NO-IR 标记
           sed -i '/Build\/Prepare\/Default/a \\t$(SED) "s/, DFS//g; s/(DFS)//g; s/, NO-IR//g" $(PKG_BUILD_DIR)/db.txt' package/firmware/wireless-regdb/Makefile
 
-          # 5.2 在 hostapd 编译准备阶段直接向 src/ap/dfs.c 的 hostapd_handle_dfs() 入口注入跳过逻辑（免行号依赖）
-          sed -i '/Build\/Prepare\/Default/a \\t$(SED) "/^int hostapd_handle_dfs(/,/{/ s/{/{\\n\\treturn 1;/" $(PKG_BUILD_DIR)/src/ap/dfs.c' package/network/services/hostapd/Makefile
+          # 5.2 在 hostapd 编译准备阶段直接向 src/ap/dfs.c 的 hostapd_handle_dfs() 入口注入跳过逻辑 (免行号依赖)
+          sed -i '/Build\/Prepare\/Default/a \\t$(SED) "/^int hostapd_handle_dfs(/,/{/ s/{/{\\n\\treturn 0;/" $(PKG_BUILD_DIR)/src/ap/dfs.c' package/network/services/hostapd/Makefile
 
           # 5.3 注入 mt76 驱动层跳过 DFS RDD 雷达指令
           mkdir -p package/kernel/mt76/patches
@@ -61,37 +59,92 @@ jobs:
           +	if (cmd == RDD_START || cmd == RDD_CAC_START)
           +		return 0;
           +	struct {
-          +		u8 ctrl_orig;
+           		u8 ctrl_orig;
            		u8 rdd_idx;
            		u8 rdd_rx_sel;
            		u8 val;
           EOF
-
-      - name: 5.5 固化默认网段(192.168.5.1)、有线端口检查及 6GHz/国家码修复
-        working-directory: openwrt
-        run: |
-          # 1. 将固件默认 LAN IP 从 192.168.1.1 修改为 192.168.5.1，避免与上级光猫网段冲突
-          sed -i 's/192.168.1.1/192.168.5.1/g' package/base-files/files/bin/config_generate
-
-          # 2. 打印 XR1710G 有线网口 board.d 映射配置供日志核对
-          echo "=== 检查 XR1710G 02_network 端口映射 ==="
-          grep -A 15 "xr1710g" target/linux/airoha/an7581/base-files/etc/board.d/02_network || true
-
-          # 3. 修复 wireless-regdb：确保 US 与 00 域完整支持 6GHz (5925-7125MHz @ 320MHz) 且无限制
-          sed -i '/Build\/Prepare\/Default/a \\t$(SED) "/^country US:/a \\t(5925 - 7125 @ 320), (30)" $(PKG_BUILD_DIR)/db.txt' package/firmware/wireless-regdb/Makefile
-          sed -i '/Build\/Prepare\/Default/a \\t$(SED) "/^country 00:/a \\t(5925 - 7125 @ 320), (30)" $(PKG_BUILD_DIR)/db.txt' package/firmware/wireless-regdb/Makefile
-
-          # 4. 修复默认国家码为空：修改 mac80211.sh 默认生成无线配置时自动写入 country=US 并启用射频
-          MAC80211_SH="package/network/config/wifi-scripts/files/lib/wifi/mac80211.sh"
-          if [ -f "$MAC80211_SH" ]; then
-            sed -i 's/set wireless.\${name}.disabled=.*/set wireless.\${name}.country="US"\n\t\t\tset wireless.\${name}.disabled="0"/g' "$MAC80211_SH"
-          fi
 
       - name: 6. 更新并安装全部官方 Feeds
         working-directory: openwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+
+      - name: 6.5 固化默认网段、简体中文、NPU硬件卸载及 mac80211 6GHz NO-IR 解除
+        working-directory: openwrt
+        run: |
+          # 1. 默认 LAN IP 改为 192.168.5.1（避开光猫冲突）
+          sed -i 's/192.168.1.1/192.168.5.1/g' package/base-files/files/bin/config_generate
+
+          # 2. 修改 Feeds 安装后的 mac80211.sh：默认国家码 US 并自动开启所有射频
+          MAC80211_SH="package/network/config/wifi-scripts/files/lib/wifi/mac80211.sh"
+          [ ! -f "$MAC80211_SH" ] && MAC80211_SH=$(find package/ -name "mac80211.sh" | head -n 1)
+          if [ -n "$MAC80211_SH" ] && [ -f "$MAC80211_SH" ]; then
+            sed -i 's/set wireless.\${name}.disabled=.*/set wireless.\${name}.country="US"\n\t\t\tset wireless.\${name}.disabled="0"/g' "$MAC80211_SH"
+          fi
+
+          # 3. 写入首次开机默认配置：简体中文界面 + Airoha NPU 硬件流量卸载
+          mkdir -p files/etc/uci-defaults
+          cat << 'EOF' > files/etc/uci-defaults/99-xr1710g-defaults
+          uci set luci.main.lang='zh_cn'
+          uci commit luci
+
+          uci set firewall.@defaults[0].flow_offloading='1'
+          uci set firewall.@defaults[0].flow_offloading_hw='1'
+          uci commit firewall
+          exit 0
+          EOF
+          chmod +x files/etc/uci-defaults/99-xr1710g-defaults
+
+          # 4. 生成 Python 补丁脚本，在 mac80211 (backports) 源码解压后精准修改 net/wireless/reg.c 解除所有 NO-IR / DFS / 6GHz 限制
+          cat << 'EOF' > unlock_regdb.py
+          import sys, re, pathlib
+
+          p = pathlib.Path(sys.argv[1])
+          if not p.exists():
+              print(f"Skip missing {p}")
+              sys.exit(0)
+
+          text = p.read_text(encoding="utf-8", errors="ignore")
+
+          pattern = re.compile(
+              r'(static\s+void\s+handle_channel_custom\s*\([^)]*\)\s*\{.*?)(\n\})',
+              re.DOTALL
+          )
+
+          inject_code = """
+          \t/* Unlock all 5GHz/6GHz channels: strip NO_IR, PASSIVE_SCAN, RADAR and lift power limit */
+          \tchan->flags &= ~(IEEE80211_CHAN_NO_IR |
+          \t\t\t IEEE80211_CHAN_RADAR |
+          \t\t\t IEEE80211_CHAN_NO_HT40PLUS |
+          \t\t\t IEEE80211_CHAN_NO_HT40MINUS);
+          \tif (chan->max_reg_power < 30)
+          \t\tchan->max_reg_power = 30;
+          """
+
+          new_text, count = pattern.subn(r'\1' + inject_code + r'\2', text, count=1)
+          if count == 0:
+              raise RuntimeError(f"Failed to locate handle_channel_custom in {p}")
+
+          p.write_text(new_text, encoding="utf-8")
+          print(f"Successfully patched {p} to strip NO_IR and unlock 6GHz!")
+          EOF
+
+          # 5. 将 Python 脚本挂载到 package/kernel/mac80211/Makefile 的 Build/Prepare 阶段（mt7996e 实际使用的 cfg80211）
+          MAC_MK="package/kernel/mac80211/Makefile"
+          if grep -q "Build/Prepare" "$MAC_MK"; then
+            python3 -c '
+          import pathlib
+          mk = pathlib.Path("package/kernel/mac80211/Makefile")
+          s = mk.read_text()
+          target = "\t$(Build/Prepare/Default)"
+          hook = target + "\n\tpython3 $(TOPDIR)/unlock_regdb.py $(PKG_BUILD_DIR)/net/wireless/reg.c"
+          assert target in s, "Build/Prepare/Default not found in mac80211/Makefile"
+          mk.write_text(s.replace(target, hook, 1))
+          print("Hooked unlock_regdb.py into mac80211/Makefile")
+          '
+          fi
 
       - name: 7. 加载配置并下载源码包
         working-directory: openwrt
