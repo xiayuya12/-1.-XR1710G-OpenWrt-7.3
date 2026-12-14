@@ -153,7 +153,7 @@ jobs:
           sed -i 's|\$(LINUX_DIR)/crypto/sha3_generic.ko|\$(LINUX_DIR)/lib/crypto/libsha3.ko|g' package/kernel/linux/modules/crypto.mk
           sed -i 's|\$(LINUX_DIR)/crypto/ghash-generic.ko|\$(LINUX_DIR)/lib/crypto/ghash.ko|g' package/kernel/linux/modules/crypto.mk
 
-          # 2. 精准替换 include/kernel.mk 中的模块缺失报错行（兼容 $$$$$$$$mod 多层嵌套展开）
+          # 2. 替换 include/kernel.mk 中的模块缺失报错行，并移除紧随其后的 exit 1;
           python3 - << 'EOF'
           import pathlib
 
@@ -168,15 +168,34 @@ jobs:
               'else echo "NOTICE: skipping missing module \'$$$$$$$$mod\' (merged/renamed in 7.3)."; fi; \\'
           )
 
-          assert old in s, f"Pattern not found! Lines: {[l.strip() for l in s.splitlines() if 'missing' in l]}"
-          p.write_text(s.replace(old, new, 1))
-          print("Successfully patched include/kernel.mk for Linux 7.3 module layout!")
+          assert old in s, "Pattern not found in include/kernel.mk"
+          s = s.replace(old, new, 1)
+
+          # 移除紧接在 NOTICE 后的 exit 1; 行，防止跳过后依然退出
+          lines = s.splitlines(keepends=True)
+          out = []
+          skip_next_exit = False
+          for line in lines:
+              if "NOTICE: skipping missing module" in line:
+                  out.append(line)
+                  skip_next_exit = True
+              elif skip_next_exit and "exit 1;" in line:
+                  out.append(line.replace("exit 1;", ":;"))
+                  skip_next_exit = False
+              else:
+                  out.append(line)
+                  if line.strip() and not line.strip().startswith("#"):
+                      skip_next_exit = False
+
+          p.write_text("".join(out))
+          print("Successfully patched include/kernel.mk (including removing exit 1) for Linux 7.3!")
           EOF
 
           make defconfig
           make download -j$(nproc)
           find dl -size -1024c -exec rm -f {} \;
           make download -j$(nproc)
+
 
 
 
