@@ -6,6 +6,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - name: 1. 检出配置仓库
         uses: actions/checkout@v4
@@ -143,11 +145,15 @@ jobs:
           print("Successfully hooked unlock_regdb.py into define Build/Prepare")
           '
 
-
       - name: 7. 加载配置并下载源码包
         working-directory: openwrt
         run: |
           cp ../seed.config .config
+          # 兼容 Linux 7.3 SHA-3 模块架构变更：禁用 kmod-crypto-sha3 并在 crypto.mk 中移除缺失的 sha3_generic.ko 声明
+          sed -i 's/CONFIG_PACKAGE_kmod-crypto-sha3=y/# CONFIG_PACKAGE_kmod-crypto-sha3 is not set/g' .config
+          echo "# CONFIG_PACKAGE_kmod-crypto-sha3 is not set" >> .config
+          sed -i 's|\$(LINUX_DIR)/crypto/sha3_generic.ko||g' package/kernel/linux/modules/crypto.mk
+
           make defconfig
           make download -j$(nproc)
           find dl -size -1024c -exec rm -f {} \;
@@ -166,8 +172,23 @@ jobs:
       - name: 9. 打包并上传固件与 7.3 专属软件包/ImageBuilder
         uses: actions/upload-artifact@v4
         with:
-          name: XR1710G-OpenWrt-K7.3-MLO-TripleAntiDFS
+          name: XR1710G-OpenWrt-K7.3-MLO-TripleAntiDFS-${{ github.run_number }}
           path: |
             openwrt/bin/targets/airoha/an7581/*xr1710g*
             openwrt/bin/targets/airoha/an7581/*imagebuilder*
             openwrt/bin/targets/airoha/an7581/packages/*.apk
+
+      - name: 10. 自动发布固件与软件包到 GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: xr1710g-k7.3-${{ github.run_number }}
+          name: XR1710G OpenWrt 7.3 正式版 (#${{ github.run_number }})
+          body: |
+            ### 固件特性说明
+            - **适用机型**: Gemtek XR1710G (Airoha AN7581)
+            - **内核与驱动**: Linux 7.3.8 + Wi-Fi 7 MLO (`mt7996e` + `wpad-mbedtls`)
+            - **出厂预设**: 默认后台 `192.168.5.1`、简体中文界面、Airoha NPU 硬件流量卸载已开启
+            - **无线解锁**: 6GHz 全频段 `NO-IR` / `PASSIVE-SCAN` 限制解除、三重反雷达扫描跳过
+          files: |
+            openwrt/bin/targets/airoha/an7581/*xr1710g*
+            openwrt/bin/targets/airoha/an7581/*imagebuilder*
