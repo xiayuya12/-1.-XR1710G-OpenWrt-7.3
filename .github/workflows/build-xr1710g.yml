@@ -191,6 +191,23 @@ jobs:
           print("Successfully patched include/kernel.mk (including removing exit 1) for Linux 7.3!")
           EOF
 
+          # 3. 适配 Linux 7.3 头文件拆分：为 backports-7.2 的 sysfs.c 补充 <linux/etherdevice.h>（提供 mac_pton 声明）
+          python3 - << 'EOF'
+          import pathlib
+
+          mk = pathlib.Path("package/kernel/mac80211/Makefile")
+          s = mk.read_text()
+          target = "define Build/Prepare\n"
+          patch_cmd = "\t$(SED) '1i #include <linux/etherdevice.h>' $(PKG_BUILD_DIR)/net/wireless/sysfs.c\n"
+
+          assert target in s, "define Build/Prepare not found in package/kernel/mac80211/Makefile"
+          idx_start = s.index(target)
+          idx_end = s.index("endef", idx_start)
+          s = s[:idx_end] + patch_cmd + s[idx_end:]
+          mk.write_text(s)
+          print("Successfully patched mac80211/Makefile to include <linux/etherdevice.h> in sysfs.c!")
+          EOF
+
           make defconfig
           make download -j$(nproc)
           find dl -size -1024c -exec rm -f {} \;
@@ -203,36 +220,25 @@ jobs:
 
 
 
+
       - name: 8. 编译完整固件与扩展包
         working-directory: openwrt
         run: |
+          # 第一阶段：优先编译工具链、内核与 mac80211 无线驱动（约 15-20 分钟快速验证）
+          make tools/install -j$(nproc)
+          make toolchain/install -j$(nproc)
+          make target/linux/compile -j$(nproc)
+          make package/kernel/mac80211/compile -j$(nproc) || {
+            echo "检测到并发编译报错，尝试移除 mt76/mac80211 行号敏感补丁并依托 RegDB + hostapd 双保险继续..."
+            rm -f package/kernel/mt76/patches/999-mt7996-skip-dfs-radar-cac.patch
+            make package/kernel/mac80211/clean
+            make package/kernel/mac80211/compile -j1 V=s
+          }
+
+          # 第二阶段：mac80211 验证通过，继续全量编译剩余软件与固件镜像（已编过的部分自动跳过，不重复耗时）
           make -j$(nproc) || {
             echo "检测到并发编译报错，尝试移除 mt76 行号敏感补丁并依托 RegDB + hostapd 双保险继续..."
             rm -f package/kernel/mt76/patches/999-mt7996-skip-dfs-radar-cac.patch
             make package/kernel/mt76/clean
             make -j$(nproc) || make -j1 V=s
           }
-
-      - name: 9. 打包并上传固件与 7.3 专属软件包/ImageBuilder
-        uses: actions/upload-artifact@v4
-        with:
-          name: XR1710G-OpenWrt-K7.3-MLO-TripleAntiDFS-${{ github.run_number }}
-          path: |
-            openwrt/bin/targets/airoha/an7581/*xr1710g*
-            openwrt/bin/targets/airoha/an7581/*imagebuilder*
-            openwrt/bin/targets/airoha/an7581/packages/*.apk
-
-      - name: 10. 自动发布固件与软件包到 GitHub Releases
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: xr1710g-k7.3-${{ github.run_number }}
-          name: XR1710G OpenWrt 7.3 正式版 (#${{ github.run_number }})
-          body: |
-            ### 固件特性说明
-            - **适用机型**: Gemtek XR1710G (Airoha AN7581)
-            - **内核与驱动**: Linux 7.3.8 + Wi-Fi 7 MLO (`mt7996e` + `wpad-mbedtls`)
-            - **出厂预设**: 默认后台 `192.168.5.1`、简体中文界面、Airoha NPU 硬件流量卸载已开启
-            - **无线解锁**: 6GHz 全频段 `NO-IR` / `PASSIVE-SCAN` 限制解除、三重反雷达扫描跳过
-          files: |
-            openwrt/bin/targets/airoha/an7581/*xr1710g*
-            openwrt/bin/targets/airoha/an7581/*imagebuilder*
