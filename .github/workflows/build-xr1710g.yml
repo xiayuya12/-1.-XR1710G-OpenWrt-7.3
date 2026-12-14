@@ -67,6 +67,25 @@ jobs:
            		u8 val;
           EOF
 
+      - name: 5.5 固化默认网段(192.168.5.1)、有线端口检查及 6GHz/国家码修复
+        working-directory: openwrt
+        run: |
+          # 1. 将固件默认 LAN IP 从 192.168.1.1 修改为 192.168.5.1，避免与上级光猫网段冲突
+          sed -i 's/192.168.1.1/192.168.5.1/g' package/base-files/files/bin/config_generate
+
+          # 2. 打印 XR1710G 有线网口 board.d 映射配置供日志核对
+          echo "=== 检查 XR1710G 02_network 端口映射 ==="
+          grep -A 15 "xr1710g" target/linux/airoha/an7581/base-files/etc/board.d/02_network || true
+
+          # 3. 修复 wireless-regdb：确保 US 与 00 域完整支持 6GHz (5925-7125MHz @ 320MHz) 且无限制
+          sed -i '/Build\/Prepare\/Default/a \\t$(SED) "/^country US:/a \\t(5925 - 7125 @ 320), (30)" $(PKG_BUILD_DIR)/db.txt' package/firmware/wireless-regdb/Makefile
+          sed -i '/Build\/Prepare\/Default/a \\t$(SED) "/^country 00:/a \\t(5925 - 7125 @ 320), (30)" $(PKG_BUILD_DIR)/db.txt' package/firmware/wireless-regdb/Makefile
+
+          # 4. 修复默认国家码为空：修改 mac80211.sh 默认生成无线配置时自动写入 country=US 并启用射频
+          MAC80211_SH="package/network/config/wifi-scripts/files/lib/wifi/mac80211.sh"
+          if [ -f "$MAC80211_SH" ]; then
+            sed -i 's/set wireless.\${name}.disabled=.*/set wireless.\${name}.country="US"\n\t\t\tset wireless.\${name}.disabled="0"/g' "$MAC80211_SH"
+          fi
 
       - name: 6. 更新并安装全部官方 Feeds
         working-directory: openwrt
