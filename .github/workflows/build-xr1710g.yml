@@ -32,11 +32,12 @@ jobs:
           git clone --depth 1 https://github.com/openwrt/openwrt.git openwrt
 
       - name: 4. 注入 Linux 7.3 内核及 Airoha/AN7581 7.3 适配树
-        working-directory: openwrt
-        run: |
-          git remote add k73 https://github.com/OpenWRT-fanboy/OpenW1700k.git
-          git fetch --depth 1 k73 kernel73
-          git checkout k73/kernel73 -- target/linux/airoha target/linux/generic include/kernel-7.3
+    working-directory: openwrt
+    run: |
+      git remote add k73 https://github.com/OpenWRT-fanboy/OpenW1700k.git
+      git fetch --depth 1 k73 kernel73
+      git checkout k73/kernel73 -- target/linux/airoha target/linux/generic
+      git checkout k73/kernel73 -- 'include/kernel-*' 2>/dev/null || true
 
       - name: 5. 注入反雷达扫描机制 (RegDB 剥离 DFS + hostapd 跳过 CAC)
         working-directory: openwrt
@@ -101,18 +102,19 @@ jobs:
           python3 - << 'EOF'
           import pathlib, re, urllib.request
 
-          k73 = pathlib.Path("include/kernel-7.3")
-          if k73.exists():
-              s = k73.read_text()
-              s = re.sub(r'LINUX_VERSION-7\.3\s*=\s*\.\d+', 'LINUX_VERSION-7.3 = .9', s)
-              sha_text = urllib.request.urlopen("https://cdn.kernel.org/pub/linux/kernel/v7.x/sha256sums.asc", timeout=30).read().decode()
-              m = re.search(r'([0-9a-f]{64})\s+linux-7\.3\.9\.tar\.xz', sha_text)
-              assert m, "Failed to fetch SHA256 for linux-7.3.9.tar.xz"
-              s = re.sub(r'LINUX_KERNEL_HASH-7\.3\.\d+\s*=\s*[0-9a-f]{64}', f'LINUX_KERNEL_HASH-7.3.9 = {m.group(1)}', s)
-              k73.write_text(s)
-              print(f"Upgraded include/kernel-7.3 to 7.3.9 (SHA256: {m.group(1)})")
-          else:
-              print("WARN: include/kernel-7.3 not found, keeping existing kernel version.")
+          candidates = list(pathlib.Path(".").glob("**/kernel-7.3"))
+      if candidates:
+          k73 = candidates[0]
+          s = k73.read_text()
+          s = re.sub(r'LINUX_VERSION-7\.3\s*=\s*\.\d+', 'LINUX_VERSION-7.3 = .9', s)
+          sha_text = urllib.request.urlopen("https://cdn.kernel.org/pub/linux/kernel/v7.x/sha256sums.asc", timeout=30).read().decode()
+          m = re.search(r'([0-9a-f]{64})\s+linux-7\.3\.9\.tar\.xz', sha_text)
+          assert m, "Failed to fetch SHA256 for linux-7.3.9.tar.xz"
+          s = re.sub(r'LINUX_KERNEL_HASH-7\.3\.\d+\s*=\s*[0-9a-f]{64}', f'LINUX_KERNEL_HASH-7.3.9 = {m.group(1)}', s)
+          k73.write_text(s)
+          print(f"Upgraded {k73} to 7.3.9 (SHA256: {m.group(1)})")
+      else:
+          print("WARN: kernel-7.3 version file not found, keeping existing kernel version.")
           EOF
 
           cp ../seed.config .config
