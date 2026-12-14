@@ -97,14 +97,13 @@ jobs:
           EOF
           chmod +x files/etc/uci-defaults/99-xr1710g-defaults
 
-          # 4. 生成 Python 补丁脚本，在 mac80211 (backports) 源码解压后精准修改 net/wireless/reg.c 解除所有 NO-IR / DFS / 6GHz 限制
+          # 4. 生成 Python 补丁脚本，在 mac80211 (backports) 解压打完官方补丁后精准修改 net/wireless/reg.c
           cat << 'EOF' > unlock_regdb.py
           import sys, re, pathlib
 
           p = pathlib.Path(sys.argv[1])
           if not p.exists():
-              print(f"Skip missing {p}")
-              sys.exit(0)
+              raise FileNotFoundError(f"Missing target file: {p}")
 
           text = p.read_text(encoding="utf-8", errors="ignore")
 
@@ -131,20 +130,19 @@ jobs:
           print(f"Successfully patched {p} to strip NO_IR and unlock 6GHz!")
           EOF
 
-          # 5. 将 Python 脚本挂载到 package/kernel/mac80211/Makefile 的 Build/Prepare 阶段（mt7996e 实际使用的 cfg80211）
-          MAC_MK="package/kernel/mac80211/Makefile"
-          if grep -q "Build/Prepare" "$MAC_MK"; then
-            python3 -c '
-          import pathlib
+          # 5. 自适应挂钩 package/kernel/mac80211/Makefile 的 define Build/Prepare 末尾（兼容所有写法）
+          python3 -c '
+          import pathlib, re
           mk = pathlib.Path("package/kernel/mac80211/Makefile")
           s = mk.read_text()
-          target = "\t$(Build/Prepare/Default)"
-          hook = target + "\n\tpython3 $(TOPDIR)/unlock_regdb.py $(PKG_BUILD_DIR)/net/wireless/reg.c"
-          assert target in s, "Build/Prepare/Default not found in mac80211/Makefile"
-          mk.write_text(s.replace(target, hook, 1))
-          print("Hooked unlock_regdb.py into mac80211/Makefile")
+          pattern = re.compile(r"(define\s+Build/Prepare\b.*?)(\nendef)", re.DOTALL)
+          hook = "\n\tpython3 $(TOPDIR)/unlock_regdb.py $(PKG_BUILD_DIR)/net/wireless/reg.c"
+          new_s, count = pattern.subn(r"\1" + hook + r"\2", s, count=1)
+          assert count > 0, "define Build/Prepare not found in mac80211/Makefile"
+          mk.write_text(new_s)
+          print("Successfully hooked unlock_regdb.py into define Build/Prepare")
           '
-          fi
+
 
       - name: 7. 加载配置并下载源码包
         working-directory: openwrt
