@@ -7,6 +7,9 @@ on:
       - '.github/workflows/build-xr1710g-yyh-7.3.9.yml'
       - 'seed.config'
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -87,7 +90,7 @@ jobs:
 
           rm -rf /tmp/yyh_tree
 
-      - name: 7. 应用 6GHz 全频段 30dBm 兜底解锁与跳过 CAC 雷达等待
+      - name: 7. 应用 6GHz 全频段 30dBm 兜底解锁、跳过 CAC 与 Linux 7.3 SHA3 兼容
         working-directory: openwrt
         run: |
           python3 - << 'EOF'
@@ -122,6 +125,19 @@ jobs:
                   patch_cmd = "\t$(SED) 's/int hostapd_dfs_complete_cac(/int hostapd_dfs_complete_cac(struct hostapd_iface *iface, int success, int freq, int ht_enabled, int chan_offset, int chan_width, int cf1, int cf2) { return 1; }\\nint _unused_orig_cac(/g' $(PKG_BUILD_DIR)/src/ap/dfs.c\n"
                   s = s.replace("define Build/Prepare\n", "define Build/Prepare\n" + patch_cmd)
                   mk.write_text(s)
+
+          crypto_mk = pathlib.Path("package/kernel/linux/modules/crypto.mk")
+          if crypto_mk.exists():
+              cm = crypto_mk.read_text(errors="ignore")
+              cm = cm.replace(
+                  "FILES:=$(LINUX_DIR)/crypto/sha3_generic.ko",
+                  "FILES:=$(wildcard $(LINUX_DIR)/crypto/sha3_generic.ko $(LINUX_DIR)/lib/crypto/libsha3.ko)"
+              )
+              cm = cm.replace(
+                  "AUTOLOAD:=$(call AutoLoad,09,sha3_generic)",
+                  "AUTOLOAD:=$(if $(wildcard $(LINUX_DIR)/crypto/sha3_generic.ko),$(call AutoLoad,09,sha3_generic))"
+              )
+              crypto_mk.write_text(cm)
           EOF
 
       - name: 8. 合并配置与下载源码
@@ -130,6 +146,7 @@ jobs:
           cp ../seed.config .config
           cat << 'EOF' >> .config
           CONFIG_TESTING_KERNEL=y
+          CONFIG_PACKAGE_kmod-crypto-sha3=n
           CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
           CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
           CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
@@ -157,7 +174,7 @@ jobs:
         run: |
           make -j$(nproc) || make -j1 V=s
 
-      - name: 11. 打包并上传固件产物
+      - name: 11. 打包并上传固件产物 (Artifacts)
         uses: actions/upload-artifact@v4
         with:
           name: XR1710G-7.3.9-Final-${{ github.run_number }}
@@ -167,3 +184,18 @@ jobs:
             openwrt/bin/targets/airoha/an7581/*.manifest
             openwrt/bin/targets/airoha/an7581/sha256sums
           retention-days: 14
+
+      - name: 12. 自动发布固件到仓库 Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v7.3.9-build-${{ github.run_number }}
+          name: XR1710G OpenWrt 7.3.9 (MLO + 30dBm) #${{ github.run_number }}
+          body: |
+            - **目标硬件**: Gemtek XR1710G (`airoha/an7581`)
+            - **内核版本**: Linux 7.3.9 (`OpenWRT-fanboy/OpenW1700k` `kernel73`)
+            - **无线特性**: Wi-Fi 7 三频 MLO + 6GHz 320MHz 30dBm 解锁 + 跳过 CAC
+          files: |
+            openwrt/bin/targets/airoha/an7581/*.itb
+            openwrt/bin/targets/airoha/an7581/*.bin
+            openwrt/bin/targets/airoha/an7581/*.manifest
+            openwrt/bin/targets/airoha/an7581/sha256sums
