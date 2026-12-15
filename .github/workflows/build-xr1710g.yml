@@ -39,20 +39,23 @@ jobs:
           git checkout k73/kernel73 -- target/linux/airoha target/linux/generic
           git checkout k73/kernel73 -- 'include/kernel-*' 2>/dev/null || true
 
-      - name: 5. 注入反雷达扫描机制 (RegDB 剥离 DFS + hostapd 跳过 CAC)
+      - name: 5. 注入反雷达扫描机制 (RegDB 全区域解锁 6GHz 30dBm + hostapd 跳过 CAC)
         working-directory: openwrt
         run: |
           python3 - << 'EOF'
-          import pathlib, re
+          import pathlib
 
-          # 1. 直接在 wireless-regdb 的 Build/Prepare 中修改 db.txt，解锁 country 00 与 CN 全频段/320MHz 且无 DFS
+          # 1. 在 wireless-regdb 的 Build/Prepare 中修改 db.txt，彻底剥离所有国家码（含 US/CN/00）的 NO-OUTDOOR/PASSIVE-SCAN/NO-IR 并解锁 6GHz 30dBm
           reg_mk = pathlib.Path("package/firmware/wireless-regdb/Makefile")
           s = reg_mk.read_text()
           inject_reg = (
-              "\tpython3 -c 'import pathlib; p = pathlib.Path(\"$(PKG_BUILD_DIR)/db.txt\"); "
+              "\tpython3 -c 'import re, pathlib; p = pathlib.Path(\"$(PKG_BUILD_DIR)/db.txt\"); "
+              "t = p.read_text(); "
+              "t = re.sub(r\",\\s*(NO-OUTDOOR|PASSIVE-SCAN|NO-IR)\", \"\", t); "
+              "t = re.sub(r\"\\(5925\\s*-\\s*7125\\s*@\\s*320\\),\\s*\\(\\d+\\)\", \"(5925 - 7125 @ 320), (30)\", t); "
               "hdr = \"country 00:\\n\\t(2400 - 2483.5 @ 40), (30)\\n\\t(5150 - 5895 @ 160), (30)\\n\\t(5925 - 7125 @ 320), (30)\\n\\n"
               "country CN: DFS-FCC\\n\\t(2400 - 2483.5 @ 40), (30)\\n\\t(5150 - 5895 @ 160), (30)\\n\\t(5925 - 7125 @ 320), (30)\\n\\n\"; "
-              "p.write_text(hdr + p.read_text())'\n"
+              "p.write_text(hdr + t)'\n"
           )
           if "define Build/Prepare\n" in s:
               i1 = s.index("define Build/Prepare\n")
@@ -78,8 +81,9 @@ jobs:
           else:
               s2 += f"\ndefine Build/Prepare\n\t$(call Build/Prepare/Default)\n{inject_hap}endef\n"
           hap_mk.write_text(s2)
-          print("Successfully injected RegDB & hostapd anti-DFS hooks!")
+          print("Successfully injected RegDB (00/CN/US 6GHz 30dBm) & hostapd anti-DFS hooks!")
           EOF
+
 
       - name: 6. 更新并安装全部官方 Feeds
         working-directory: openwrt
@@ -87,24 +91,58 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: 6.5 固化默认网段、简体中文、NPU硬件卸载及 mac80211 6GHz NO-IR 解除
+      - name: 6.5 固化默认网段、简体中文、NPU硬件卸载及三频 Wi-Fi 7 MLO 默认配置
         working-directory: openwrt
         run: |
           mkdir -p files/etc/uci-defaults
           cat << 'EOF' > files/etc/uci-defaults/99-custom-defaults
           uci set network.lan.ipaddr='192.168.1.1'
           uci commit network
+
           uci set luci.main.lang='zh_cn'
           uci commit luci
+
           uci set firewall.@defaults[0].flow_offloading='1'
           uci set firewall.@defaults[0].flow_offloading_hw='1'
           uci commit firewall
+
+          # 配置三频射频参数 (US 30dBm 无限制)
+          uci set wireless.radio0.disabled='0'
+          uci set wireless.radio0.country='US'
+          uci set wireless.radio0.channel='1'
+          uci set wireless.radio0.htmode='EHT40'
+
+          uci set wireless.radio1.disabled='0'
+          uci set wireless.radio1.country='US'
+          uci set wireless.radio1.channel='100'
+          uci set wireless.radio1.htmode='EHT160'
+
+          uci set wireless.radio2.disabled='0'
+          uci set wireless.radio2.country='US'
+          uci set wireless.radio2.channel='37'
+          uci set wireless.radio2.htmode='EHT320'
+
+          # 合并为单个三频 MLO 接口 (ap-mld0)
+          while uci -q delete wireless.@wifi-iface[0]; do :; done
+          uci add wireless wifi-iface
+          uci add_list wireless.@wifi-iface[0].device='radio0'
+          uci add_list wireless.@wifi-iface[0].device='radio1'
+          uci add_list wireless.@wifi-iface[0].device='radio2'
+          uci set wireless.@wifi-iface[0].network='lan'
+          uci set wireless.@wifi-iface[0].mode='ap'
+          uci set wireless.@wifi-iface[0].mlo='1'
+          uci set wireless.@wifi-iface[0].ssid='XR1710G_MLO'
+          uci set wireless.@wifi-iface[0].encryption='sae'
+          uci set wireless.@wifi-iface[0].key='zx6659675'
+          uci set wireless.@wifi-iface[0].ieee80211w='2'
+          uci commit wireless
           exit 0
           EOF
           chmod +x files/etc/uci-defaults/99-custom-defaults
 
           # 解除 mac80211 6GHz 频段与全信道限制
           find package/kernel/mac80211 -name "*.sh" -exec sed -i 's/NO-IR//g' {} + 2>/dev/null || true
+
 
       - name: 7. 升级内核至 7.3.9、注入全部兼容与正则防 DFS 补丁并下载源码
         working-directory: openwrt
