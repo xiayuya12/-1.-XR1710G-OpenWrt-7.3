@@ -122,6 +122,16 @@ jobs:
           if [ -d "/tmp/yyh_tree/package/firmware/wireless-regdb/patches" ]; then
             cp -rf /tmp/yyh_tree/package/firmware/wireless-regdb/patches/* package/firmware/wireless-regdb/patches/ 2>/dev/null || true
           fi
+                    # 5. 尝试引入 YYH2913 的 wireless-regdb 补丁；若不存在则自动回退到我们的 6GHz 全解锁方案
+          if [ -d "/tmp/yyh_tree/package/firmware/wireless-regdb/patches" ]; then
+            cp -rf /tmp/yyh_tree/package/firmware/wireless-regdb/patches/* package/firmware/wireless-regdb/patches/ 2>/dev/null || true
+          fi
+
+          # 6. 还原官方主线最新版 package/system/apk，避免 YYH 旧版 apk 补丁与 2026-12 新版 apk-3.0.10 冲突
+          git checkout HEAD -- package/system/apk
+
+          rm -rf /tmp/yyh_tree
+
           rm -rf /tmp/yyh_tree
 
       - name: 7. 应用你的 6GHz 全频段 30dBm 兜底解锁与跳过 CAC 雷达等待
