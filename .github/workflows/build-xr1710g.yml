@@ -129,7 +129,10 @@ jobs:
           EOF
 
           cp ../seed.config .config
+          cp ../seed.config .config
 
+          # 0.5 适配 Linux 7.3 新版 dtc：移除已废弃的 -Wno-graph_child_address 参数
+          sed -i 's/-Wno-graph_child_address//g' include/image.mk
           # 1. 适配 Linux 7.3 Crypto 模块迁移至 lib/crypto/ 的路径变更
           sed -i 's|\$(LINUX_DIR)/crypto/sha3_generic.ko|\$(LINUX_DIR)/lib/crypto/libsha3.ko|g' package/kernel/linux/modules/crypto.mk
           sed -i 's|\$(LINUX_DIR)/crypto/ghash-generic.ko|\$(LINUX_DIR)/lib/crypto/ghash.ko|g' package/kernel/linux/modules/crypto.mk
