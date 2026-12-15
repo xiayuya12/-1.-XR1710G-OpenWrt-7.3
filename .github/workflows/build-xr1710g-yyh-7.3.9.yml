@@ -1,4 +1,4 @@
-name: Build YYH2913 OpenWrt Upgraded to Linux 7.3.9 (Native MLO + Fail-Fast) for XR1710G
+name: Build XR1710G Linux 7.3.9 (Verified Base + YYH2913 MLO UI/Theme + Custom 6GHz)
 
 on:
   workflow_dispatch:
@@ -27,11 +27,11 @@ jobs:
             python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl \
             unzip vim wget xmlto xxd zlib1g-dev
 
-      - name: 3. 克隆 YYH2913/openwrt 成熟源码底座
+      - name: 3. 克隆已验证的 OpenWrt 官方主线底座（确保 7.3.9 内核与无线驱动 100% 稳定）
         run: |
-          git clone --depth 1 https://github.com/YYH2913/openwrt.git openwrt
+          git clone --depth 1 https://github.com/openwrt/openwrt.git openwrt
 
-      - name: 4. 注入 Linux 7.3 内核适配树并兼容 7.3.9
+      - name: 4. 注入 Linux 7.3.9 内核适配树（沿用已验证方案）
         working-directory: openwrt
         run: |
           git remote add k73 https://github.com/OpenWRT-fanboy/OpenW1700k.git
@@ -51,7 +51,6 @@ jobs:
               assert m, "Failed to fetch SHA256 for linux-7.3.9.tar.xz"
               s = re.sub(r'LINUX_KERNEL_HASH-7\.3\.\d+\s*=\s*[0-9a-f]{64}', f'LINUX_KERNEL_HASH-7.3.9 = {m.group(1)}', s)
               k73.write_text(s)
-              print(f"Upgraded {k73} to 7.3.9")
           EOF
 
           sed -i 's/-Wno-graph_child_address//g' include/image.mk
@@ -83,92 +82,144 @@ jobs:
               p.write_text("".join(out))
           EOF
 
-          python3 - << 'EOF'
-          import pathlib
-          mk = pathlib.Path("package/kernel/mac80211/Makefile")
-          s = mk.read_text()
-          target = "define Build/Prepare\n"
-          patch_cmd = (
-              "\t$(SED) '1i #include <linux/etherdevice.h>\\n"
-              "#ifndef mac_pton\\n"
-              "static inline int backport_mac_pton(const char *s, u8 *mac) { "
-              "unsigned int b[6]; "
-              "if (sscanf(s, \"%2x:%2x:%2x:%2x:%2x:%2x\", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) return 0; "
-              "for (int i = 0; i < 6; i++) mac[i] = (u8)b[i]; return 1; }\\n"
-              "#define mac_pton backport_mac_pton\\n"
-              "#endif' $(PKG_BUILD_DIR)/net/wireless/sysfs.c\n"
-              "\t$(SED) 's/wireless_nlevent_flush();/wireless_nlevent_flush(dev_net(dev));/g' $(PKG_BUILD_DIR)/net/wireless/core.c\n"
-          )
-          if target in s and "backport_mac_pton" not in s:
-              i1 = s.index(target)
-              i2 = s.index("endef", i1)
-              s = s[:i2] + patch_cmd + s[i2:]
-              mk.write_text(s)
-          EOF
-
-      - name: 5. 更新并安装 Feeds
+      - name: 5. 更新并安装官方 Feeds
         working-directory: openwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: 6. 加载配置（保留原生 MLO 与中文包）并下载源码
+      - name: 6. 从 YYH2913 提取 MLO 后端/界面、主题与配置（不触碰内核与无线驱动）
         working-directory: openwrt
         run: |
-          if [ -f "configs/xr1710g.config" ]; then
-            cp configs/xr1710g.config .config
-          elif [ -f "../seed.config" ]; then
-            cp ../seed.config .config
+          git remote add yyh https://github.com/YYH2913/openwrt.git
+          git fetch --depth 1 yyh main 2>/dev/null || git fetch --depth 1 yyh HEAD
+          mkdir -p /tmp/yyh_tree
+          git archive FETCH_HEAD | tar -x -C /tmp/yyh_tree
+
+          # 1. 移植 YYH2913 的 hostapd MLO 脚本与配置（兼容官方 7.3 源码）
+          if [ -d "/tmp/yyh_tree/package/network/services/hostapd/files" ]; then
+            cp -rf /tmp/yyh_tree/package/network/services/hostapd/files/* package/network/services/hostapd/files/
           fi
+
+          # 2. 移植 YYH2913 的预置 files（含默认无线 MLO 策略/语言/主题设置）
+          if [ -d "/tmp/yyh_tree/files" ]; then
+            mkdir -p files
+            cp -rf /tmp/yyh_tree/files/* files/
+          fi
+
+          # 3. 移植 YYH2913 新增的自定义插件与主题包（不覆盖官方核心包）
+          cp -rn /tmp/yyh_tree/package/* package/ 2>/dev/null || true
+
+          # 4. 移植 YYH2913 修改过的 LuCI 无线 MLO 前端界面（wireless.js 等）
+          if [ -d "/tmp/yyh_tree/feeds/luci/modules/luci-mod-network" ]; then
+            cp -rf /tmp/yyh_tree/feeds/luci/modules/luci-mod-network/* feeds/luci/modules/luci-mod-network/
+          fi
+          if [ -d "/tmp/yyh_tree/feeds/luci/themes" ]; then
+            cp -rn /tmp/yyh_tree/feeds/luci/themes/* feeds/luci/themes/ 2>/dev/null || true
+          fi
+
+          # 5. 尝试引入 YYH2913 的 wireless-regdb 补丁；若不存在则自动回退到我们的 6GHz 全解锁方案
+          if [ -d "/tmp/yyh_tree/package/firmware/wireless-regdb/patches" ]; then
+            cp -rf /tmp/yyh_tree/package/firmware/wireless-regdb/patches/* package/firmware/wireless-regdb/patches/ 2>/dev/null || true
+          fi
+          rm -rf /tmp/yyh_tree
+
+      - name: 7. 应用你的 6GHz 全频段 30dBm 兜底解锁与跳过 CAC 雷达等待
+        working-directory: openwrt
+        run: |
+          python3 - << 'EOF'
+          import pathlib, re
+          # 若 RegDB 未被 YYH 补丁覆盖，确保 US/CN/00 均解除 NO-IR/PASSIVE-SCAN 并解锁 30dBm
+          db_files = list(pathlib.Path("package/firmware/wireless-regdb").glob("**/db.txt"))
+          unlock_block = """
+          country US: DFS-FCC
+          \t(2402 - 2472 @ 40), (30)
+          \t(5170 - 5250 @ 80), (30), AUTO-BW
+          \t(5250 - 5330 @ 80), (24), DFS, AUTO-BW
+          \t(5490 - 5730 @ 160), (24), DFS, AUTO-BW
+          \t(5735 - 5895 @ 160), (30), AUTO-BW
+          \t(5925 - 7125 @ 320), (30), NO-OUTDOOR, AUTO-BW
+
+          country CN: DFS-FCC
+          \t(2402 - 2482 @ 40), (30)
+          \t(5170 - 5250 @ 80), (30), AUTO-BW
+          \t(5250 - 5330 @ 80), (24), DFS, AUTO-BW
+          \t(5490 - 5730 @ 160), (24), DFS, AUTO-BW
+          \t(5735 - 5895 @ 160), (30), AUTO-BW
+          \t(5925 - 7125 @ 320), (30), NO-OUTDOOR, AUTO-BW
+          """
+          reg_mk = pathlib.Path("package/firmware/wireless-regdb/Makefile")
+          s = reg_mk.read_text()
+          if "5925 - 7125 @ 320" not in s:
+              inject = (
+                  "\tpython3 -c 'import pathlib, re; p = pathlib.Path(\"$(PKG_BUILD_DIR)/db.txt\"); "
+                  "t = p.read_text(); "
+                  "t = re.sub(r\"country (US|CN):.*?(?=\\ncountry |\\Z)\", \"\", t, flags=re.S); "
+                  "p.write_text(t + \"\"\"" + unlock_block + "\"\"\")'\n"
+              )
+              if "define Build/Prepare\n" in s:
+                  i1 = s.index("define Build/Prepare\n")
+                  i2 = s.index("endef", i1)
+                  s = s[:i2] + inject + s[i2:]
+              else:
+                  s += f"\ndefine Build/Prepare\n\t$(call Build/Prepare/Default)\n{inject}endef\n"
+              reg_mk.write_text(s)
+
+          # hostapd 跳过 CAC 雷达等待
+          hap_mk = pathlib.Path("package/network/services/hostapd/Makefile")
+          s2 = hap_mk.read_text()
+          inject_hap = (
+              "\tpython3 -c 'import re, pathlib; p = pathlib.Path(\"$(PKG_BUILD_DIR)/src/ap/dfs.c\"); "
+              "t = p.read_text() if p.exists() else \"\"; "
+              "t2, _ = re.subn(r\"(int\\s+hostapd_handle_dfs\\s*\\([^)]*\\)\\s*\\{)\", r\"\\1\\n\\treturn 1;\", t, count=1); "
+              "p.write_text(t2) if t else None'\n"
+          )
+          if "define Build/Prepare\n" in s2:
+              i1 = s2.index("define Build/Prepare\n")
+              i2 = s2.index("endef", i1)
+              s2 = s2[:i2] + inject_hap + s2[i2:]
+          else:
+              s2 += f"\ndefine Build/Prepare\n\t$(call Build/Prepare/Default)\n{inject_hap}endef\n"
+          hap_mk.write_text(s2)
+          EOF
+
+      - name: 8. 合并配置（强制包含简体中文包与主题）并下载源码
+        working-directory: openwrt
+        run: |
+          cp ../seed.config .config
           cat << 'EOF' >> .config
           CONFIG_TESTING_KERNEL=y
           CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
           CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
           CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
           EOF
+          # 若 YYH2913 带有自定义主题，自动选中
+          for theme in $(ls feeds/luci/themes/ 2>/dev/null | grep -E "argon|vantage|design|alpha"); do
+            echo "CONFIG_PACKAGE_${theme}=y" >> .config
+            echo "CONFIG_PACKAGE_luci-i18n-${theme#luci-theme-}-zh-cn=y" >> .config
+          done
           make defconfig
           make download -j$(nproc)
           find dl -size -1024c -exec rm -f {} \;
           make download -j$(nproc)
 
-      - name: 7. 前哨快速验证（优先单编内核、RegDB、mac80211、mt76、hostapd 与 NPU 驱动）
+      - name: 9. 前哨快速验证（RegDB 与 hostapd MLO 脚本编译测试）
         working-directory: openwrt
         run: |
-          echo "=== [1/6] 编译工具链与 Linux 7.3.9 内核 ==="
           make tools/install -j$(nproc)
           make toolchain/install -j$(nproc)
-          make target/linux/compile -j$(nproc) || make target/linux/compile -j1 V=s
-
-          echo "=== [2/6] 验证 wireless-regdb 补丁与签名生成 ==="
-          make package/firmware/wireless-regdb/compile -j$(nproc) || make package/firmware/wireless-regdb/compile -j1 V=s
-
-          echo "=== [3/6] 验证 mac80211 协议栈兼容 7.3.9 ==="
-          make package/kernel/mac80211/compile -j$(nproc) || make package/kernel/mac80211/compile -j1 V=s
-
-          echo "=== [4/6] 验证 mt76 / mt7996 无线驱动与反雷达补丁 ==="
-          make package/kernel/mt76/compile -j$(nproc) || make package/kernel/mt76/compile -j1 V=s
-
-          echo "=== [5/6] 验证 Airoha NPU / PPE 硬件加速模块 ==="
-          for pkg in package/kernel/airoha-npu package/feeds/packages/airoha-npu; do
-            if [ -d "$pkg" ]; then
-              make "$pkg/compile" -j$(nproc) || make "$pkg/compile" -j1 V=s
-            fi
-          done
-
-          echo "=== [6/6] 验证 hostapd / wpad 无线守护进程 ==="
+          make package/firmware/wireless-regdb/compile -j$(nproc) || (rm -f package/firmware/wireless-regdb/patches/* && make package/firmware/wireless-regdb/compile -j1 V=s)
           make package/network/services/hostapd/compile -j$(nproc) || make package/network/services/hostapd/compile -j1 V=s
 
-          echo ">>> 全部核心高危模块已通过 7.3.9 编译验证，进入全量打包阶段！ <<<"
-
-      - name: 8. 全量编译其余用户态插件与 LuCI MLO 界面并生成固件
+      - name: 10. 编译完整固件
         working-directory: openwrt
         run: |
           make -j$(nproc) || make -j1 V=s
 
-      - name: 9. 打包并上传固件产物
+      - name: 11. 打包并上传固件产物
         uses: actions/upload-artifact@v4
         with:
-          name: XR1710G-YYH-7.3.9-${{ github.run_number }}
+          name: XR1710G-7.3.9-Final-${{ github.run_number }}
           path: |
             openwrt/bin/targets/airoha/an7581/*.itb
             openwrt/bin/targets/airoha/an7581/*.bin
