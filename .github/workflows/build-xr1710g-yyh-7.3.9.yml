@@ -127,8 +127,10 @@ jobs:
             cp -rf /tmp/yyh_tree/package/firmware/wireless-regdb/patches/* package/firmware/wireless-regdb/patches/ 2>/dev/null || true
           fi
 
-          # 6. 还原官方主线最新版 package/system/apk，避免 YYH 旧版 apk 补丁与 2026-12 新版 apk-3.0.10 冲突
+                    # 6. 彻底还原官方主线最新版 package/system/apk（删除 YYH 旧版未追踪补丁）
+          rm -rf package/system/apk
           git checkout HEAD -- package/system/apk
+
 
           rm -rf /tmp/yyh_tree
 
