@@ -126,10 +126,14 @@ jobs:
                   s = s.replace("define Build/Prepare\n", "define Build/Prepare\n" + patch_cmd)
                   mk.write_text(s)
 
-          # 全局兼容 Linux 7.3 内核中加密模块内置化或迁移至 lib/crypto 的路径变更
+          # 全局兼容 Linux 7.3 内核中加密模块内置化及 lib/crypto/libsha3.ko 迁移
           crypto_mk = pathlib.Path("package/kernel/linux/modules/crypto.mk")
           if crypto_mk.exists():
               cm = crypto_mk.read_text(errors="ignore")
+              cm = cm.replace(
+                  "FILES:=$(LINUX_DIR)/crypto/sha3_generic.ko",
+                  "FILES:=$(wildcard $(LINUX_DIR)/crypto/sha3_generic.ko $(LINUX_DIR)/lib/crypto/libsha3.ko)"
+              )
               cm = re.sub(r'(\$\(LINUX_DIR\)/crypto/[A-Za-z0-9_.-]+\.ko)', r'$(wildcard \1)', cm)
               cm = re.sub(
                   r'AUTOLOAD:=\$\(call AutoLoad,([0-9]+),([A-Za-z0-9_-]+)\)',
@@ -145,7 +149,6 @@ jobs:
           cp ../seed.config .config
           cat << 'EOF' >> .config
           CONFIG_TESTING_KERNEL=y
-          CONFIG_PACKAGE_kmod-crypto-sha3=n
           CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
           CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
           CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
