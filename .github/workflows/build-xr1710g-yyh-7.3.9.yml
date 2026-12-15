@@ -97,6 +97,7 @@ jobs:
               "for (int i = 0; i < 6; i++) mac[i] = (u8)b[i]; return 1; }\\n"
               "#define mac_pton backport_mac_pton\\n"
               "#endif' $(PKG_BUILD_DIR)/net/wireless/sysfs.c\n"
+              "\t$(SED) 's/wireless_nlevent_flush();/wireless_nlevent_flush(dev_net(dev));/g' $(PKG_BUILD_DIR)/net/wireless/core.c\n"
           )
           if target in s and "backport_mac_pton" not in s:
               i1 = s.index(target)
