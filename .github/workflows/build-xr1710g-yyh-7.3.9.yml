@@ -107,8 +107,14 @@ jobs:
             cp -rf /tmp/yyh_tree/files/* files/
           fi
 
-          # 3. 移植 YYH2913 新增的自定义插件与主题包（不覆盖官方核心包）
-          cp -rn /tmp/yyh_tree/package/* package/ 2>/dev/null || true
+          # 3. 仅移植 YYH2913 新增的独立主题与非核心插件（避免污染官方 libs / system / kernel / network）
+       for d in /tmp/yyh_tree/package/*; do
+         base=$(basename "$d")
+         case "$base" in
+           base-files|boot|devel|feeds|firmware|kernel|libs|network|system|utils) ;;
+           *) cp -rn "$d" package/ 2>/dev/null || true ;;
+         esac
+       done
 
           # 4. 移植 YYH2913 修改过的 LuCI 无线 MLO 前端界面（wireless.js 等）
           if [ -d "/tmp/yyh_tree/feeds/luci/modules/luci-mod-network" ]; then
@@ -122,18 +128,7 @@ jobs:
           if [ -d "/tmp/yyh_tree/package/firmware/wireless-regdb/patches" ]; then
             cp -rf /tmp/yyh_tree/package/firmware/wireless-regdb/patches/* package/firmware/wireless-regdb/patches/ 2>/dev/null || true
           fi
-                    # 5. 尝试引入 YYH2913 的 wireless-regdb 补丁；若不存在则自动回退到我们的 6GHz 全解锁方案
-          if [ -d "/tmp/yyh_tree/package/firmware/wireless-regdb/patches" ]; then
-            cp -rf /tmp/yyh_tree/package/firmware/wireless-regdb/patches/* package/firmware/wireless-regdb/patches/ 2>/dev/null || true
-          fi
-
-                    # 6. 彻底还原官方主线最新版 package/system/apk（删除 YYH 旧版未追踪补丁）
-          rm -rf package/system/apk
-          git checkout HEAD -- package/system/apk
-
-
-          rm -rf /tmp/yyh_tree
-
+                    
           rm -rf /tmp/yyh_tree
 
       - name: 7. 应用你的 6GHz 全频段 30dBm 兜底解锁与跳过 CAC 雷达等待
@@ -220,6 +215,7 @@ jobs:
         run: |
           make tools/install -j$(nproc)
           make toolchain/install -j$(nproc)
+          make target/linux/compile -j$(nproc) || make target/linux/compile -j1 V=s
           make package/firmware/wireless-regdb/compile -j$(nproc) || (rm -f package/firmware/wireless-regdb/patches/* && make package/firmware/wireless-regdb/compile -j1 V=s)
           make package/network/services/hostapd/compile -j$(nproc) || make package/network/services/hostapd/compile -j1 V=s
 
