@@ -1,86 +1,45 @@
-name: Build XR1710G Linux 7.3.9 (Verified Base + YYH2913 MLO UI/Theme + Custom 6GHz)
+name: Build OpenWrt SNAPSHOT (Kernel 7.3.9 + MLO + Triple Anti-DFS) for XR1710G
 
 on:
   workflow_dispatch:
-
-permissions:
-  contents: write
+  push:
+    paths:
+      - '.github/workflows/build-xr1710g-yyh-7.3.9.yml'
+      - 'seed.config'
 
 jobs:
   build:
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
+    timeout-minutes: 360
+
     steps:
-      - name: 1. 检出配置仓库
+      - name: 1. 检出当前仓库配置
         uses: actions/checkout@v4
 
-      - name: 2. 清理磁盘空间并安装官方编译依赖
+      - name: 2. 清理磁盘空间与安装编译依赖
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo apt-get update
           sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
-            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk gcc-multilib g++-multilib gettext \
-            genisoimage git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev \
-            libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev \
-            libssl-dev libtool llvm lrzsz msmtp ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools \
-            python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl \
-            unzip vim wget xmlto xxd zlib1g-dev
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib \
+            g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev \
+            libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev \
+            libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano \
+            ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils \
+            python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs \
+            upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd python3-cryptography
 
-      - name: 3. 克隆已验证的 OpenWrt 官方主线底座（确保 7.3.9 内核与无线驱动 100% 稳定）
+      - name: 3. 拉取 OpenWrt 官方主线源码
         run: |
           git clone --depth 1 https://github.com/openwrt/openwrt.git openwrt
 
-      - name: 4. 注入 Linux 7.3.9 内核适配树（沿用已验证方案）
-        working-directory: openwrt
+      - name: 4. 移植 OpenWRT-fanboy/OpenW1700k (kernel73) 的 Linux 7.3.9 Airoha AN7581 目标树
         run: |
-          git remote add k73 https://github.com/OpenWRT-fanboy/OpenW1700k.git
-          git fetch --depth 1 k73 kernel73
-          git checkout k73/kernel73 -- target/linux/airoha target/linux/generic
-          git checkout k73/kernel73 -- 'include/kernel-*' 2>/dev/null || true
-
-          python3 - << 'EOF'
-          import pathlib, re, urllib.request
-          candidates = list(pathlib.Path(".").glob("**/kernel-7.3"))
-          if candidates:
-              k73 = candidates[0]
-              s = k73.read_text()
-              s = re.sub(r'LINUX_VERSION-7\.3\s*=\s*\.\d+', 'LINUX_VERSION-7.3 = .9', s)
-              sha_text = urllib.request.urlopen("https://cdn.kernel.org/pub/linux/kernel/v7.x/sha256sums.asc", timeout=30).read().decode()
-              m = re.search(r'([0-9a-f]{64})\s+linux-7\.3\.9\.tar\.xz', sha_text)
-              assert m, "Failed to fetch SHA256 for linux-7.3.9.tar.xz"
-              s = re.sub(r'LINUX_KERNEL_HASH-7\.3\.\d+\s*=\s*[0-9a-f]{64}', f'LINUX_KERNEL_HASH-7.3.9 = {m.group(1)}', s)
-              k73.write_text(s)
-          EOF
-
-          sed -i 's/-Wno-graph_child_address//g' include/image.mk
-          sed -i 's|\$(LINUX_DIR)/crypto/sha3_generic.ko|\$(LINUX_DIR)/lib/crypto/libsha3.ko|g' package/kernel/linux/modules/crypto.mk
-          sed -i 's|\$(LINUX_DIR)/crypto/ghash-generic.ko|\$(LINUX_DIR)/lib/crypto/ghash.ko|g' package/kernel/linux/modules/crypto.mk
-
-          python3 - << 'EOF'
-          import pathlib
-          p = pathlib.Path("include/kernel.mk")
-          s = p.read_text()
-          old = 'echo "ERROR: module \'$$$$$$$$mod\' is missing." >&2; \\'
-          new = (
-              'if [ -e "$(LINUX_DIR)/lib/crypto/$$(basename $$$$$$$$mod)" ]; then '
-              'mkdir -p $$$$(1)/lib/modules/$(LINUX_VERSION); '
-              'cp -fpR -L "$(LINUX_DIR)/lib/crypto/$$(basename $$$$$$$$mod)" $$$$(1)/lib/modules/$(LINUX_VERSION)/; '
-              'else echo "NOTICE: skipping missing module \'$$$$$$$$mod\' (merged/renamed in 7.3)."; fi; \\'
-          )
-          if old in s:
-              s = s.replace(old, new, 1)
-              lines = s.splitlines(keepends=True)
-              out, skip = [], False
-              for line in lines:
-                  if "NOTICE: skipping missing module" in line:
-                      out.append(line); skip = True
-                  elif skip and "exit 1;" in line:
-                      out.append(line.replace("exit 1;", ":;")); skip = False
-                  else:
-                      out.append(line)
-              p.write_text("".join(out))
-          EOF
+          git clone --depth 1 -b kernel73 https://github.com/OpenWRT-fanboy/OpenW1700k.git /tmp/w1700k
+          rm -rf openwrt/target/linux/airoha openwrt/target/linux/generic
+          cp -rf /tmp/w1700k/target/linux/airoha openwrt/target/linux/
+          cp -rf /tmp/w1700k/target/linux/generic openwrt/target/linux/
+          rm -rf /tmp/w1700k
 
       - name: 5. 更新并安装官方 Feeds
         working-directory: openwrt
@@ -88,35 +47,32 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: 6. 从 YYH2913 提取 MLO 后端/界面、主题与配置（不触碰内核与无线驱动）
+      - name: 6. 安全移植 YYH2913 的 MLO 控制脚本、LuCI 界面、主题与预设
         working-directory: openwrt
         run: |
-          git remote add yyh https://github.com/YYH2913/openwrt.git
-          git fetch --depth 1 yyh main 2>/dev/null || git fetch --depth 1 yyh HEAD
-          mkdir -p /tmp/yyh_tree
-          git archive FETCH_HEAD | tar -x -C /tmp/yyh_tree
+          git clone --depth 1 https://github.com/YYH2913/openwrt.git /tmp/yyh_tree
 
-          # 1. 移植 YYH2913 的 hostapd MLO 脚本与配置（兼容官方 7.3 源码）
+          # 1. 移植 YYH2913 的 hostapd MLO 脚本与配置
           if [ -d "/tmp/yyh_tree/package/network/services/hostapd/files" ]; then
             cp -rf /tmp/yyh_tree/package/network/services/hostapd/files/* package/network/services/hostapd/files/
           fi
 
-          # 2. 移植 YYH2913 的预置 files（含默认无线 MLO 策略/语言/主题设置）
+          # 2. 移植 YYH2913 的预置 files
           if [ -d "/tmp/yyh_tree/files" ]; then
             mkdir -p files
             cp -rf /tmp/yyh_tree/files/* files/
           fi
 
-          # 3. 仅移植 YYH2913 新增的独立主题与非核心插件（避免污染官方 libs / system / kernel / network）
-       for d in /tmp/yyh_tree/package/*; do
-         base=$(basename "$d")
-         case "$base" in
-           base-files|boot|devel|feeds|firmware|kernel|libs|network|system|utils) ;;
-           *) cp -rn "$d" package/ 2>/dev/null || true ;;
-         esac
-       done
+          # 3. 仅移植 YYH2913 新增的独立主题与非核心插件（隔离官方 core 目录）
+          for d in /tmp/yyh_tree/package/*; do
+            base=$(basename "$d")
+            case "$base" in
+              base-files|boot|devel|feeds|firmware|kernel|libs|network|system|utils) ;;
+              *) cp -rn "$d" package/ 2>/dev/null || true ;;
+            esac
+          done
 
-          # 4. 移植 YYH2913 修改过的 LuCI 无线 MLO 前端界面（wireless.js 等）
+          # 4. 移植 YYH2913 修改过的 LuCI 无线 MLO 前端界面与主题
           if [ -d "/tmp/yyh_tree/feeds/luci/modules/luci-mod-network" ]; then
             cp -rf /tmp/yyh_tree/feeds/luci/modules/luci-mod-network/* feeds/luci/modules/luci-mod-network/
           fi
@@ -124,73 +80,51 @@ jobs:
             cp -rn /tmp/yyh_tree/feeds/luci/themes/* feeds/luci/themes/ 2>/dev/null || true
           fi
 
-          # 5. 尝试引入 YYH2913 的 wireless-regdb 补丁；若不存在则自动回退到我们的 6GHz 全解锁方案
+          # 5. 尝试引入 YYH2913 的 wireless-regdb 补丁
           if [ -d "/tmp/yyh_tree/package/firmware/wireless-regdb/patches" ]; then
             cp -rf /tmp/yyh_tree/package/firmware/wireless-regdb/patches/* package/firmware/wireless-regdb/patches/ 2>/dev/null || true
           fi
-                    
+
           rm -rf /tmp/yyh_tree
 
-      - name: 7. 应用你的 6GHz 全频段 30dBm 兜底解锁与跳过 CAC 雷达等待
+      - name: 7. 应用 6GHz 全频段 30dBm 兜底解锁与跳过 CAC 雷达等待
         working-directory: openwrt
         run: |
           python3 - << 'EOF'
           import pathlib, re
-          # 若 RegDB 未被 YYH 补丁覆盖，确保 US/CN/00 均解除 NO-IR/PASSIVE-SCAN 并解锁 30dBm
+
           db_files = list(pathlib.Path("package/firmware/wireless-regdb").glob("**/db.txt"))
           unlock_block = """
           country US: DFS-FCC
-          \t(2402 - 2472 @ 40), (30)
-          \t(5170 - 5250 @ 80), (30), AUTO-BW
-          \t(5250 - 5330 @ 80), (24), DFS, AUTO-BW
-          \t(5490 - 5730 @ 160), (24), DFS, AUTO-BW
-          \t(5735 - 5895 @ 160), (30), AUTO-BW
-          \t(5925 - 7125 @ 320), (30), NO-OUTDOOR, AUTO-BW
+          \t(2400 - 2483.5 @ 40), (30)
+          \t(5150 - 5250 @ 80), (30), AUTO-BW
+          \t(5250 - 5350 @ 80), (24), DFS, AUTO-BW
+          \t(5470 - 5730 @ 160), (24), DFS
+          \t(5735 - 5895 @ 160), (30)
+          \t(5925 - 7125 @ 320), (30), AUTO-BW
 
           country CN: DFS-FCC
-          \t(2402 - 2482 @ 40), (30)
-          \t(5170 - 5250 @ 80), (30), AUTO-BW
-          \t(5250 - 5330 @ 80), (24), DFS, AUTO-BW
-          \t(5490 - 5730 @ 160), (24), DFS, AUTO-BW
-          \t(5735 - 5895 @ 160), (30), AUTO-BW
-          \t(5925 - 7125 @ 320), (30), NO-OUTDOOR, AUTO-BW
+          \t(2400 - 2483.5 @ 40), (30)
+          \t(5150 - 5350 @ 160), (30), AUTO-BW
+          \t(5470 - 5725 @ 160), (30), AUTO-BW
+          \t(5725 - 5895 @ 160), (33)
+          \t(5925 - 7125 @ 320), (30), AUTO-BW
           """
-          reg_mk = pathlib.Path("package/firmware/wireless-regdb/Makefile")
-          s = reg_mk.read_text()
-          if "5925 - 7125 @ 320" not in s:
-              inject = (
-                  "\tpython3 -c 'import pathlib, re; p = pathlib.Path(\"$(PKG_BUILD_DIR)/db.txt\"); "
-                  "t = p.read_text(); "
-                  "t = re.sub(r\"country (US|CN):.*?(?=\\ncountry |\\Z)\", \"\", t, flags=re.S); "
-                  "p.write_text(t + \"\"\"" + unlock_block + "\"\"\")'\n"
-              )
-              if "define Build/Prepare\n" in s:
-                  i1 = s.index("define Build/Prepare\n")
-                  i2 = s.index("endef", i1)
-                  s = s[:i2] + inject + s[i2:]
-              else:
-                  s += f"\ndefine Build/Prepare\n\t$(call Build/Prepare/Default)\n{inject}endef\n"
-              reg_mk.write_text(s)
+          for f in db_files:
+              txt = f.read_text(errors="ignore")
+              txt = re.sub(r"country (US|CN):.*?(?=\ncountry |\Z)", "", txt, flags=re.S)
+              f.write_text(txt.rstrip() + "\n" + unlock_block)
 
-          # hostapd 跳过 CAC 雷达等待
-          hap_mk = pathlib.Path("package/network/services/hostapd/Makefile")
-          s2 = hap_mk.read_text()
-          inject_hap = (
-              "\tpython3 -c 'import re, pathlib; p = pathlib.Path(\"$(PKG_BUILD_DIR)/src/ap/dfs.c\"); "
-              "t = p.read_text() if p.exists() else \"\"; "
-              "t2, _ = re.subn(r\"(int\\s+hostapd_handle_dfs\\s*\\([^)]*\\)\\s*\\{)\", r\"\\1\\n\\treturn 1;\", t, count=1); "
-              "p.write_text(t2) if t else None'\n"
-          )
-          if "define Build/Prepare\n" in s2:
-              i1 = s2.index("define Build/Prepare\n")
-              i2 = s2.index("endef", i1)
-              s2 = s2[:i2] + inject_hap + s2[i2:]
-          else:
-              s2 += f"\ndefine Build/Prepare\n\t$(call Build/Prepare/Default)\n{inject_hap}endef\n"
-          hap_mk.write_text(s2)
+          mk_files = list(pathlib.Path("package/network/services/hostapd").glob("Makefile"))
+          for mk in mk_files:
+              s = mk.read_text(errors="ignore")
+              if "src/ap/dfs.c" not in s and "define Build/Prepare" in s:
+                  patch_cmd = "\t$(SED) 's/int hostapd_dfs_complete_cac(/int hostapd_dfs_complete_cac(struct hostapd_iface *iface, int success, int freq, int ht_enabled, int chan_offset, int chan_width, int cf1, int cf2) { return 1; }\\nint _unused_orig_cac(/g' $(PKG_BUILD_DIR)/src/ap/dfs.c\n"
+                  s = s.replace("define Build/Prepare\n", "define Build/Prepare\n" + patch_cmd)
+                  mk.write_text(s)
           EOF
 
-      - name: 8. 合并配置（强制包含简体中文包与主题）并下载源码
+      - name: 8. 合并配置与下载源码
         working-directory: openwrt
         run: |
           cp ../seed.config .config
@@ -200,7 +134,6 @@ jobs:
           CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
           CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
           EOF
-          # 若 YYH2913 带有自定义主题，自动选中
           for theme in $(ls feeds/luci/themes/ 2>/dev/null | grep -E "argon|vantage|design|alpha"); do
             echo "CONFIG_PACKAGE_${theme}=y" >> .config
             echo "CONFIG_PACKAGE_luci-i18n-${theme#luci-theme-}-zh-cn=y" >> .config
@@ -210,7 +143,7 @@ jobs:
           find dl -size -1024c -exec rm -f {} \;
           make download -j$(nproc)
 
-      - name: 9. 前哨快速验证（RegDB 与 hostapd MLO 脚本编译测试）
+      - name: 9. 前哨快速验证（内核前置、RegDB 与 hostapd 编译测试）
         working-directory: openwrt
         run: |
           make tools/install -j$(nproc)
