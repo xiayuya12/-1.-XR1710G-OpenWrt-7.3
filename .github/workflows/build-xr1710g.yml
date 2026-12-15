@@ -248,6 +248,7 @@ jobs:
         with:
           name: XR1710G-OpenWrt-7.3.9-${{ github.run_number }}
           path: |
+            openwrt/bin/targets/airoha/an7581/*.itb
             openwrt/bin/targets/airoha/an7581/*.bin
             openwrt/bin/targets/airoha/an7581/*.manifest
             openwrt/bin/targets/airoha/an7581/*.buildinfo
@@ -260,11 +261,12 @@ jobs:
           tag_name: xr1710g-7.3.9-r${{ github.run_number }}
           name: XR1710G OpenWrt SNAPSHOT (Linux 7.3.9) - Build #${{ github.run_number }}
           body: |
-            - **目标机型**：Brightspeed XR1710G (`airoha/an7581`)
+            - **目标机型**：Brightspeed XR1710G (`airoha/an7581` / `gemtek_xr1710g-ubi`)
             - **内核版本**：Linux 7.3.9
             - **特性包含**：Wi-Fi 7 三频 MLO、NPU/WED 硬件流表卸载、RegDB + hostapd + mt7996 三重反雷达/6GHz 全信道解锁
-            - **刷机提示**：若已运行 OpenWrt，请直接下载下方 `squashfs-sysupgrade.bin` 升级，跨大版本内核建议取消勾选「保留配置」。
+            - **刷机提示**：若已运行 OpenWrt，请直接下载下方 `squashfs-sysupgrade.itb` 升级，跨大版本内核建议取消勾选「保留配置」。
           files: |
+            openwrt/bin/targets/airoha/an7581/*.itb
             openwrt/bin/targets/airoha/an7581/*.bin
             openwrt/bin/targets/airoha/an7581/*.manifest
             openwrt/bin/targets/airoha/an7581/sha256sums
@@ -272,7 +274,7 @@ jobs:
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
+          
 
               
           
