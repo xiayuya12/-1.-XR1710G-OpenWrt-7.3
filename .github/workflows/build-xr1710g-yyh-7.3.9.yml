@@ -204,8 +204,8 @@ jobs:
           if [ -s "$BP_DIR/Module.symvers" ]; then
             cp -vf "$BP_DIR/Module.symvers" build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers
           else
-            "$LINUX_DIR/scripts/mod/modpost" -m -o build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers \
-              "$LINUX_DIR/vmlinux.o" \
+            "$LINUX_DIR/scripts/mod/modpost" -m -i "$LINUX_DIR/Module.symvers" \
+              -o build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers \
               "$BP_DIR/net/wireless/cfg80211.o" \
               "$BP_DIR/net/mac80211/mac80211.o"
           fi
