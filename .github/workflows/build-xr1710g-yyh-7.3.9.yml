@@ -181,7 +181,16 @@ jobs:
       - name: 10. 编译完整固件
         working-directory: openwrt
         run: |
-          make -j$(nproc) || make -j1 V=s
+          set -o pipefail
+          if ! make -j$(nproc) 2>&1 | tee /tmp/build.log; then
+            echo "=== 并发编译失败，切换单线程定位报错 ==="
+            make -j1 V=s 2>&1 | tee /tmp/err.log || {
+              echo "::error::编译失败，最后 80 行报错如下："
+              tail -n 80 /tmp/err.log
+              exit 1
+            }
+          fi
+
 
       - name: 11. 打包并上传固件产物 (Artifacts)
         uses: actions/upload-artifact@v4
