@@ -185,7 +185,7 @@ jobs:
           make package/network/services/hostapd/compile -j$(nproc) || make package/network/services/hostapd/compile -j1 V=s
           make package/kernel/mac80211/compile -j$(nproc) || make package/kernel/mac80211/compile -j1 V=s
           mkdir -p build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers
-          cp -f build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/mac80211-regular/backports-*/Module.symvers build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers
+          find build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581 -maxdepth 4 -name "Module.symvers" ! -path "*/linux-7.3.9/*" -exec cp -vf {} build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers \;
           make package/kernel/mt76/compile -j$(nproc) || make package/kernel/mt76/compile -j1 V=s
 
       - name: 10. 编译完整固件
