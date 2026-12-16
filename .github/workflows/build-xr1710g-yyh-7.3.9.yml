@@ -164,3 +164,48 @@ jobs:
           CONFIG_PACKAGE_luci-app-upnp=y
           CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y
           EOF
+          make defconfig
+          make download -j$(nproc)
+          find dl -size -1024c -exec rm -f {} \;
+          make download -j$(nproc)
+
+      - name: 9. 前哨快速验证（内核前置、RegDB 与 hostapd 编译测试）
+        working-directory: openwrt
+        run: |
+          make tools/install -j$(nproc)
+          make toolchain/install -j$(nproc)
+          make target/linux/compile -j$(nproc) || make target/linux/compile -j1 V=s
+          make package/firmware/wireless-regdb/compile -j$(nproc) || (rm -f package/firmware/wireless-regdb/patches/* && make package/firmware/wireless-regdb/compile -j1 V=s)
+          make package/network/services/hostapd/compile -j$(nproc) || make package/network/services/hostapd/compile -j1 V=s
+
+      - name: 10. 编译完整固件
+        working-directory: openwrt
+        run: |
+          make -j$(nproc) || make -j1 V=s
+
+      - name: 11. 打包并上传固件产物 (Artifacts)
+        uses: actions/upload-artifact@v4
+        with:
+          name: XR1710G-YYH-7.3.9-LiquidGlass-${{ github.run_number }}
+          path: |
+            openwrt/bin/targets/airoha/an7581/*.itb
+            openwrt/bin/targets/airoha/an7581/*.bin
+            openwrt/bin/targets/airoha/an7581/*.manifest
+            openwrt/bin/targets/airoha/an7581/sha256sums
+          retention-days: 14
+
+      - name: 12. 自动发布固件到仓库 Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v-yyh-7.3.9-liquid-${{ github.run_number }}
+          name: XR1710G YYH2913 OpenWrt 7.3.9 (Liquid Glass + MLO + 30dBm) #${{ github.run_number }}
+          body: |
+            - **源码底座**: `YYH2913/openwrt` + `OpenWRT-fanboy/OpenW1700k` (`kernel73` Linux 7.3.9)
+            - **目标硬件**: Gemtek XR1710G (`airoha/an7581`)
+            - **界面与插件**: `luci-theme-liquid` 液态玻璃默认主题（内置 `luci-theme-glass` 可选） + `luci-app-mlo` + `ttyd` + `UPnP`
+            - **无线特性**: 开机自动启用三频无线 + Wi-Fi 7 三频 MLO + 6GHz 320MHz 30dBm 解锁 + 跳过 CAC
+          files: |
+            openwrt/bin/targets/airoha/an7581/*.itb
+            openwrt/bin/targets/airoha/an7581/*.bin
+            openwrt/bin/targets/airoha/an7581/*.manifest
+            openwrt/bin/targets/airoha/an7581/sha256sums
