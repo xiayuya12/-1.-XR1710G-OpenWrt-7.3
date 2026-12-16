@@ -168,7 +168,7 @@ jobs:
           # CONFIG_PACKAGE_libatm is not set
           # CONFIG_PACKAGE_ppp-mod-pppoa is not set
           # CONFIG_PACKAGE_kmod-atm is not set
-                   CONFIG_IGNORE_ERRORS=y
+          CONFIG_IGNORE_ERRORS=y
           EOF
           make defconfig
           make download -j$(nproc)
@@ -184,12 +184,31 @@ jobs:
           make package/firmware/wireless-regdb/compile -j$(nproc) || (rm -f package/firmware/wireless-regdb/patches/* && make package/firmware/wireless-regdb/compile -j1 V=s)
           make package/network/services/hostapd/compile -j$(nproc) || make package/network/services/hostapd/compile -j1 V=s
           make package/kernel/mac80211/compile -j$(nproc) || make package/kernel/mac80211/compile -j1 V=s
-          mkdir -p build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers
-          find build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581 -maxdepth 4 -name "Module.symvers" ! -path "*/linux-7.3.9/*" -exec cp -vf {} build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers \;
+          python3 - << 'EOF'
+          import glob, subprocess, os
+          sym_out = "build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers"
+          os.makedirs(os.path.dirname(sym_out), exist_ok=True)
+          syms = {}
+          for f in glob.glob("build_dir/**/Module.symvers", recursive=True):
+              if "linux-7.3.9" not in f and "symvers" not in f:
+                  for line in open(f, errors="ignore"):
+                      parts = line.strip().split("\t")
+                      if len(parts) >= 2:
+                          syms[parts[1]] = line.strip()
+          if not syms:
+              nm = glob.glob("staging_dir/toolchain-*/bin/*-nm")[0]
+              for ko in glob.glob("build_dir/**/mac80211.ko", recursive=True) + glob.glob("build_dir/**/cfg80211.ko", recursive=True):
+                  out = subprocess.check_output([nm, "-g", ko], text=True, errors="ignore")
+                  for line in out.splitlines():
+                      if "__ksymtab_" in line:
+                          name = line.split("__ksymtab_")[-1].strip()
+                          syms[name] = f"0x00000000\t{name}\t{ko}\tEXPORT_SYMBOL"
+          open(sym_out, "w").write("\n".join(syms.values()) + "\n")
+          print(f"成功写入 {len(syms)} 个 mac80211/cfg80211 导出符号到 {sym_out}")
+          EOF
           make package/kernel/mt76/compile -j$(nproc) || make package/kernel/mt76/compile -j1 V=s
 
       - name: 10. 编译完整固件
-
         working-directory: openwrt
         run: |
           set -o pipefail
@@ -201,7 +220,6 @@ jobs:
               exit 1
             }
           fi
-
 
       - name: 11. 打包并上传固件产物 (Artifacts)
         uses: actions/upload-artifact@v4
