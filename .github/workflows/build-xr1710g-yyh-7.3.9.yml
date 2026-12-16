@@ -36,12 +36,20 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/openwrt/openwrt.git openwrt
 
-      - name: 4. 移植 OpenWRT-fanboy/OpenW1700k (kernel73) 的 Linux 7.3.9 Airoha AN7581 目标树
+      - name: 4. 移植 OpenWRT-fanboy/OpenW1700k (kernel73) 的 Linux 7.3.9 目标树与无线驱动
         run: |
           git clone --depth 1 -b kernel73 https://github.com/OpenWRT-fanboy/OpenW1700k.git /tmp/w1700k
           rm -rf openwrt/target/linux/airoha openwrt/target/linux/generic
           cp -rf /tmp/w1700k/target/linux/airoha openwrt/target/linux/
           cp -rf /tmp/w1700k/target/linux/generic openwrt/target/linux/
+          if [ -d "/tmp/w1700k/package/kernel/mac80211" ]; then
+            rm -rf openwrt/package/kernel/mac80211
+            cp -rf /tmp/w1700k/package/kernel/mac80211 openwrt/package/kernel/
+          fi
+          if [ -d "/tmp/w1700k/package/kernel/mt76" ]; then
+            rm -rf openwrt/package/kernel/mt76
+            cp -rf /tmp/w1700k/package/kernel/mt76 openwrt/package/kernel/
+          fi
           rm -rf /tmp/w1700k
 
       - name: 5. 更新并安装官方 Feeds
@@ -90,7 +98,7 @@ jobs:
 
           rm -rf /tmp/yyh_tree
 
-      - name: 7. 应用 6GHz 全频段 30dBm 兜底解锁、跳过 CAC 与 Linux 7.3 全模块路径兼容
+      - name: 7. 应用 6GHz 全频段 30dBm 兜底解锁、跳过 CAC 与 Linux 7.3 全模块兼容
         working-directory: openwrt
         run: |
           python3 - << 'EOF'
@@ -139,6 +147,15 @@ jobs:
                   cm
               )
               mod_mk.write_text(cm)
+
+          # 兜底修复 Linux 7.3 mac80211 backports 中 mac_pton.h 头文件迁移
+          mac_mk = pathlib.Path("package/kernel/mac80211/Makefile")
+          if mac_mk.exists():
+              ms = mac_mk.read_text(errors="ignore")
+              if "mac_pton.h" not in ms and "define Build/Prepare" in ms:
+                  inj = '\t[ -f "$(LINUX_DIR)/include/linux/mac_pton.h" ] && $(SED) \'1i #include <linux/mac_pton.h>\' $(PKG_BUILD_DIR)/net/wireless/sysfs.c || true\n'
+                  ms = ms.replace("define Build/Prepare\n", "define Build/Prepare\n" + inj)
+                  mac_mk.write_text(ms)
           EOF
 
       - name: 8. 合并配置与下载源码
