@@ -167,6 +167,7 @@ jobs:
           # CONFIG_PACKAGE_libatm is not set
           # CONFIG_PACKAGE_ppp-mod-pppoa is not set
           # CONFIG_PACKAGE_kmod-atm is not set
+          CONFIG_IGNORE_ERRORS=y
           EOF
           make defconfig
           make download -j$(nproc)
