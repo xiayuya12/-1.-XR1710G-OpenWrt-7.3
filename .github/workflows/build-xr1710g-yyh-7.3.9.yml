@@ -183,7 +183,9 @@ jobs:
           make target/linux/compile -j$(nproc) || make target/linux/compile -j1 V=s
           make package/firmware/wireless-regdb/compile -j$(nproc) || (rm -f package/firmware/wireless-regdb/patches/* && make package/firmware/wireless-regdb/compile -j1 V=s)
           make package/network/services/hostapd/compile -j$(nproc) || make package/network/services/hostapd/compile -j1 V=s
-
+          make package/kernel/mac80211/compile -j$(nproc) || make package/kernel/mac80211/compile -j1 V=s
+          find build_dir/target-* -name "Module.symvers" -path "*backports*" -exec cp -f {} build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers \;
+          make package/kernel/mt76/compile -j$(nproc) || make package/kernel/mt76/compile -j1 V=s
       - name: 10. 编译完整固件
         working-directory: openwrt
         run: |
