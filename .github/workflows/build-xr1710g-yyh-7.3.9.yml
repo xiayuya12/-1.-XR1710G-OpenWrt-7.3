@@ -186,7 +186,7 @@ jobs:
             ccache-xr1710g-7.3.9-${{ hashFiles('seed.config') }}-
             ccache-xr1710g-7.3.9-
 
-      - name: 8. 前哨验证（工具链、内核、mac80211 符号表重建与 mt76 驱动）
+      - name: 8. 前哨验证（工具链、内核、原生 modpost 重建符号表与 mt76 驱动）
         working-directory: openwrt
         run: |
           make tools/install -j$(nproc)
@@ -196,54 +196,22 @@ jobs:
           make package/network/services/hostapd/compile -j$(nproc) || make package/network/services/hostapd/compile -j1 V=s
           make package/kernel/mac80211/compile -j$(nproc) || make package/kernel/mac80211/compile -j1 V=s
 
-          python3 - << 'EOF'
-          import glob, subprocess, os
+          mkdir -p build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers
+          rm -f build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers
+          BP_DIR="build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/mac80211-regular/backports-7.2"
+          LINUX_DIR="build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/linux-7.3.9"
 
-          sym_out = "build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers"
-          os.makedirs(os.path.dirname(sym_out), exist_ok=True)
-          syms = {}
+          if [ -s "$BP_DIR/Module.symvers" ]; then
+            cp -vf "$BP_DIR/Module.symvers" build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers
+          else
+            "$LINUX_DIR/scripts/mod/modpost" -m -o build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers \
+              "$LINUX_DIR/vmlinux.o" \
+              "$BP_DIR/net/wireless/cfg80211.o" \
+              "$BP_DIR/net/mac80211/mac80211.o"
+          fi
 
-          # 1. 优先读取 backports-7.2 目录下的现成 Module.symvers
-          bp_sym = "build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/mac80211-regular/backports-7.2/Module.symvers"
-          if os.path.exists(bp_sym) and os.path.getsize(bp_sym) > 0:
-              with open(bp_sym, errors="ignore") as fp:
-                  for line in fp:
-                      parts = line.rstrip("\r\n").split("\t")
-                      if len(parts) >= 4 and parts[0].startswith("0x") and parts[1]:
-                          syms[parts[1]] = "\t".join(parts[:4])
-
-          # 2. 若无现成符号表，使用不带 -g 的 nm 提取局部 __ksymtab_ 与 __crc_ 导出符号
-          if not syms:
-              nm = glob.glob("staging_dir/toolchain-*/bin/*-nm")[0]
-              kos = [
-                  "build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/mac80211-regular/backports-7.2/net/mac80211/mac80211.ko",
-                  "build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/mac80211-regular/backports-7.2/net/wireless/cfg80211.ko"
-              ]
-              for ko in kos:
-                  if not os.path.exists(ko):
-                      continue
-                  mod_name = "net/mac80211/mac80211" if ko.endswith("mac80211.ko") else "net/wireless/cfg80211"
-                  out = subprocess.check_output([nm, ko], text=True, errors="ignore")
-                  crcs = {}
-                  exported = set()
-                  for line in out.splitlines():
-                      cols = line.split()
-                      if len(cols) >= 3 and cols[2].startswith("__crc_"):
-                          crcs[cols[2][6:]] = "0x" + cols[0].zfill(8)
-                      elif "__ksymtab_" in line:
-                          raw = line.split("__ksymtab_")[-1].strip().split()[0]
-                          name = raw.split(".")[0]
-                          if name and name.isidentifier():
-                              exported.add(name)
-                  for name in exported:
-                      crc = crcs.get(name, "0x00000000")
-                      syms[name] = f"{crc}\t{name}\t{mod_name}\tEXPORT_SYMBOL"
-
-          assert len(syms) > 0, "未提取到任何 mac80211/cfg80211 符号，停止后续无效编译！"
-          with open(sym_out, "w") as fp:
-              fp.write("\n".join(syms.values()) + "\n")
-          print(f"成功写入 {len(syms)} 个合法导出符号到 {sym_out}")
-          EOF
+          echo "=== mac80211.symvers 前 5 行校验 ==="
+          head -n 5 build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers
 
           make package/kernel/mt76/compile -j$(nproc) || make package/kernel/mt76/compile -j1 V=s
 
