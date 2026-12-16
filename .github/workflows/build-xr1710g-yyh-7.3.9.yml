@@ -149,6 +149,7 @@ jobs:
       - name: 8. 合并配置（含 Liquid Glass + Glass + MLO + ttyd + UPnP）与下载源码
         working-directory: openwrt
         run: |
+          rm -rf package/network/utils/linux-atm
           cp ../seed.config .config
           cat << 'EOF' >> .config
           CONFIG_TESTING_KERNEL=y
