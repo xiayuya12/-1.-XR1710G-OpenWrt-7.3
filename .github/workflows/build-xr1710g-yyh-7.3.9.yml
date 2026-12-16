@@ -203,45 +203,41 @@ jobs:
           os.makedirs(os.path.dirname(sym_out), exist_ok=True)
           syms = {}
 
-          # 1. 同时扫描 build_dir 和 staging_dir 下所有非内核的标准 4 列 Module.symvers
-          candidates = glob.glob("build_dir/**/Module.symvers", recursive=True) + glob.glob("staging_dir/**/Module.symvers", recursive=True)
-          for f in candidates:
-              if "linux-7.3.9" not in f and "symvers/" not in f and os.path.getsize(f) > 0:
-                  print(f"发现候选符号表: {f} ({os.path.getsize(f)} bytes)")
-                  with open(f, errors="ignore") as fp:
-                      for line in fp:
-                          parts = line.rstrip("\r\n").split("\t")
-                          if len(parts) >= 4 and parts[0].startswith("0x") and parts[1]:
-                              syms[parts[1]] = "\t".join(parts[:4])
+          # 1. 优先读取 backports-7.2 目录下的现成 Module.symvers
+          bp_sym = "build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/mac80211-regular/backports-7.2/Module.symvers"
+          if os.path.exists(bp_sym) and os.path.getsize(bp_sym) > 0:
+              with open(bp_sym, errors="ignore") as fp:
+                  for line in fp:
+                      parts = line.rstrip("\r\n").split("\t")
+                      if len(parts) >= 4 and parts[0].startswith("0x") and parts[1]:
+                          syms[parts[1]] = "\t".join(parts[:4])
 
-          # 2. 若仍为空，直接从编好的 mac80211.ko / cfg80211.ko 提取真实 __crc_ 校验和与导出符号
+          # 2. 若无现成符号表，使用不带 -g 的 nm 提取局部 __ksymtab_ 与 __crc_ 导出符号
           if not syms:
-              nm_list = glob.glob("staging_dir/toolchain-*/bin/*-nm")
-              ko_list = (
-                  glob.glob("build_dir/**/mac80211.ko", recursive=True) +
-                  glob.glob("build_dir/**/cfg80211.ko", recursive=True) +
-                  glob.glob("staging_dir/**/mac80211.ko", recursive=True) +
-                  glob.glob("staging_dir/**/cfg80211.ko", recursive=True)
-              )
-              print(f"扫描到 ko 文件: {ko_list}")
-              if nm_list and ko_list:
-                  nm = nm_list[0]
-                  for ko in ko_list:
-                      mod_name = "net/mac80211/mac80211" if "mac80211" in os.path.basename(ko) else "net/wireless/cfg80211"
-                      out = subprocess.check_output([nm, "-g", ko], text=True, errors="ignore")
-                      crcs = {}
-                      exported = set()
-                      for line in out.splitlines():
-                          cols = line.split()
-                          if len(cols) >= 3 and cols[2].startswith("__crc_"):
-                              crcs[cols[2][6:]] = "0x" + cols[0].zfill(8)
-                          elif "__ksymtab_" in line:
-                              raw = line.split("__ksymtab_")[-1].strip().split()[0]
-                              if raw and raw.isidentifier():
-                                  exported.add(raw)
-                      for name in exported:
-                          crc = crcs.get(name, "0x00000000")
-                          syms[name] = f"{crc}\t{name}\t{mod_name}\tEXPORT_SYMBOL"
+              nm = glob.glob("staging_dir/toolchain-*/bin/*-nm")[0]
+              kos = [
+                  "build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/mac80211-regular/backports-7.2/net/mac80211/mac80211.ko",
+                  "build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/mac80211-regular/backports-7.2/net/wireless/cfg80211.ko"
+              ]
+              for ko in kos:
+                  if not os.path.exists(ko):
+                      continue
+                  mod_name = "net/mac80211/mac80211" if ko.endswith("mac80211.ko") else "net/wireless/cfg80211"
+                  out = subprocess.check_output([nm, ko], text=True, errors="ignore")
+                  crcs = {}
+                  exported = set()
+                  for line in out.splitlines():
+                      cols = line.split()
+                      if len(cols) >= 3 and cols[2].startswith("__crc_"):
+                          crcs[cols[2][6:]] = "0x" + cols[0].zfill(8)
+                      elif "__ksymtab_" in line:
+                          raw = line.split("__ksymtab_")[-1].strip().split()[0]
+                          name = raw.split(".")[0]
+                          if name and name.isidentifier():
+                              exported.add(name)
+                  for name in exported:
+                      crc = crcs.get(name, "0x00000000")
+                      syms[name] = f"{crc}\t{name}\t{mod_name}\tEXPORT_SYMBOL"
 
           assert len(syms) > 0, "未提取到任何 mac80211/cfg80211 符号，停止后续无效编译！"
           with open(sym_out, "w") as fp:
