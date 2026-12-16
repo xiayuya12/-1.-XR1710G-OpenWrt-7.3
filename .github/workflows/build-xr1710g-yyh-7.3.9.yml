@@ -90,7 +90,7 @@ jobs:
 
           rm -rf /tmp/yyh_tree
 
-      - name: 7. 应用 6GHz 全频段 30dBm 兜底解锁、跳过 CAC 与 Linux 7.3 加密模块全局兼容
+      - name: 7. 应用 6GHz 全频段 30dBm 兜底解锁、跳过 CAC 与 Linux 7.3 全模块路径兼容
         working-directory: openwrt
         run: |
           python3 - << 'EOF'
@@ -126,21 +126,19 @@ jobs:
                   s = s.replace("define Build/Prepare\n", "define Build/Prepare\n" + patch_cmd)
                   mk.write_text(s)
 
-          # 全局兼容 Linux 7.3 内核中加密模块内置化及 lib/crypto/libsha3.ko 迁移
-          crypto_mk = pathlib.Path("package/kernel/linux/modules/crypto.mk")
-          if crypto_mk.exists():
-              cm = crypto_mk.read_text(errors="ignore")
+          # 全局兼容 Linux 7.3 内核中所有 .mk 的模块内置化及 lib/crypto/libsha3.ko 迁移
+          for mod_mk in pathlib.Path("package/kernel/linux/modules").glob("*.mk"):
+              cm = mod_mk.read_text(errors="ignore")
               cm = cm.replace(
-                  "FILES:=$(LINUX_DIR)/crypto/sha3_generic.ko",
-                  "FILES:=$(wildcard $(LINUX_DIR)/crypto/sha3_generic.ko $(LINUX_DIR)/lib/crypto/libsha3.ko)"
+                  "$(LINUX_DIR)/crypto/sha3_generic.ko",
+                  "$(wildcard $(LINUX_DIR)/crypto/sha3_generic.ko $(LINUX_DIR)/lib/crypto/libsha3.ko)"
               )
-              cm = re.sub(r'(\$\(LINUX_DIR\)/crypto/[A-Za-z0-9_.-]+\.ko)', r'$(wildcard \1)', cm)
               cm = re.sub(
-                  r'AUTOLOAD:=\$\(call AutoLoad,([0-9]+),([A-Za-z0-9_-]+)\)',
-                  r'AUTOLOAD:=$(if $(wildcard $(LINUX_DIR)/crypto/\2.ko),$(call AutoLoad,\1,\2))',
+                  r'(?<!\$\(wildcard )(\$\(LINUX_DIR\)/[A-Za-z0-9_./-]+\.ko)(?!\))',
+                  r'$(wildcard \1)',
                   cm
               )
-              crypto_mk.write_text(cm)
+              mod_mk.write_text(cm)
           EOF
 
       - name: 8. 合并配置与下载源码
