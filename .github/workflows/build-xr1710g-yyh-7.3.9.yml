@@ -19,11 +19,14 @@ jobs:
       - name: 1. 检出当前仓库配置
         uses: actions/checkout@v4
 
-      - name: 2. 清理磁盘空间与安装编译依赖
+      - name: 2. 清理磁盘空间与安装编译依赖（含 apt 镜像延迟重试）
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo apt-get update
-          sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd python3-cryptography
+          for i in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y --fix-missing ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd python3-cryptography && break
+            echo "apt 遇到镜像源同步延迟，5 秒后重试 ($i/3)..."
+            sleep 5
+          done
 
       - name: 3. 拉取 YYH2913/openwrt 底包并移植 OpenW1700k (kernel73) Linux 7.3.9 内核与无线驱动
         run: |
@@ -200,37 +203,49 @@ jobs:
           os.makedirs(os.path.dirname(sym_out), exist_ok=True)
           syms = {}
 
-          # 优先读取已生成的标准 4 列 Module.symvers
-          for f in glob.glob("build_dir/**/Module.symvers", recursive=True):
-              if "linux-7.3.9" not in f and "symvers" not in f and os.path.getsize(f) > 0:
+          # 1. 同时扫描 build_dir 和 staging_dir 下所有非内核的标准 4 列 Module.symvers
+          candidates = glob.glob("build_dir/**/Module.symvers", recursive=True) + glob.glob("staging_dir/**/Module.symvers", recursive=True)
+          for f in candidates:
+              if "linux-7.3.9" not in f and "symvers/" not in f and os.path.getsize(f) > 0:
+                  print(f"发现候选符号表: {f} ({os.path.getsize(f)} bytes)")
                   with open(f, errors="ignore") as fp:
                       for line in fp:
                           parts = line.rstrip("\r\n").split("\t")
                           if len(parts) >= 4 and parts[0].startswith("0x") and parts[1]:
                               syms[parts[1]] = "\t".join(parts[:4])
 
-          # 若未找到有效符号表，直接从编好的 mac80211.ko / cfg80211.ko 提取导出符号
+          # 2. 若仍为空，直接从编好的 mac80211.ko / cfg80211.ko 提取真实 __crc_ 校验和与导出符号
           if not syms:
               nm_list = glob.glob("staging_dir/toolchain-*/bin/*-nm")
-              if nm_list:
+              ko_list = (
+                  glob.glob("build_dir/**/mac80211.ko", recursive=True) +
+                  glob.glob("build_dir/**/cfg80211.ko", recursive=True) +
+                  glob.glob("staging_dir/**/mac80211.ko", recursive=True) +
+                  glob.glob("staging_dir/**/cfg80211.ko", recursive=True)
+              )
+              print(f"扫描到 ko 文件: {ko_list}")
+              if nm_list and ko_list:
                   nm = nm_list[0]
-                  for ko in glob.glob("build_dir/**/mac80211.ko", recursive=True) + glob.glob("build_dir/**/cfg80211.ko", recursive=True):
+                  for ko in ko_list:
                       mod_name = "net/mac80211/mac80211" if "mac80211" in os.path.basename(ko) else "net/wireless/cfg80211"
                       out = subprocess.check_output([nm, "-g", ko], text=True, errors="ignore")
+                      crcs = {}
+                      exported = set()
                       for line in out.splitlines():
-                          if "__ksymtab_" in line:
-                              raw = line.split("__ksymtab_")[-1].strip()
-                              name = raw.split()[0]
-                              if name and name.isidentifier():
-                                  syms[name] = f"0x00000000\t{name}\t{mod_name}\tEXPORT_SYMBOL"
+                          cols = line.split()
+                          if len(cols) >= 3 and cols[2].startswith("__crc_"):
+                              crcs[cols[2][6:]] = "0x" + cols[0].zfill(8)
+                          elif "__ksymtab_" in line:
+                              raw = line.split("__ksymtab_")[-1].strip().split()[0]
+                              if raw and raw.isidentifier():
+                                  exported.add(raw)
+                      for name in exported:
+                          crc = crcs.get(name, "0x00000000")
+                          syms[name] = f"{crc}\t{name}\t{mod_name}\tEXPORT_SYMBOL"
 
-          # 严格校验输出，避免生成空文件导致 modpost parse error
-          if syms:
-              with open(sym_out, "w") as fp:
-                  fp.write("\n".join(syms.values()) + "\n")
-          elif os.path.exists(sym_out):
-              os.remove(sym_out)
-
+          assert len(syms) > 0, "未提取到任何 mac80211/cfg80211 符号，停止后续无效编译！"
+          with open(sym_out, "w") as fp:
+              fp.write("\n".join(syms.values()) + "\n")
           print(f"成功写入 {len(syms)} 个合法导出符号到 {sym_out}")
           EOF
 
