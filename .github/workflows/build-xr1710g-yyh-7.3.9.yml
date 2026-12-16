@@ -1,4 +1,4 @@
-name: Build OpenWrt SNAPSHOT (Kernel 7.3.9 + MLO + Triple Anti-DFS) for XR1710G
+name: Build YYH2913 OpenWrt (Kernel 7.3.9 + MLO + Liquid Glass + Anti-DFS) for XR1710G
 
 on:
   workflow_dispatch:
@@ -23,20 +23,13 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo apt-get update
-          sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
-            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib \
-            g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev \
-            libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev \
-            libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano \
-            ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils \
-            python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs \
-            upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd python3-cryptography
+          sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd python3-cryptography
 
-      - name: 3. 拉取 OpenWrt 官方主线源码
+      - name: 3. 直接拉取 YYH2913/openwrt 作为完整底包
         run: |
-          git clone --depth 1 https://github.com/openwrt/openwrt.git openwrt
+          git clone --depth 1 https://github.com/YYH2913/openwrt.git openwrt
 
-      - name: 4. 移植 OpenWRT-fanboy/OpenW1700k (kernel73) 的 Linux 7.3.9 目标树与无线驱动
+      - name: 4. 仅替换 OpenWRT-fanboy/OpenW1700k (kernel73) 的 Linux 7.3.9 内核与无线驱动
         run: |
           git clone --depth 1 -b kernel73 https://github.com/OpenWRT-fanboy/OpenW1700k.git /tmp/w1700k
           rm -rf openwrt/target/linux/airoha openwrt/target/linux/generic
@@ -52,53 +45,44 @@ jobs:
           fi
           rm -rf /tmp/w1700k
 
-      - name: 5. 更新并安装官方 Feeds
+      - name: 5. 更新并安装 YYH2913 原生 Feeds 源
         working-directory: openwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: 6. 安全移植 YYH2913 的 MLO 控制脚本、LuCI 界面、主题与预设
+      - name: 6. 补充 YYH2913/luci-app-mlo、Liquid Glass 液态玻璃主题与首启自动开启无线脚本
         working-directory: openwrt
         run: |
-          git clone --depth 1 https://github.com/YYH2913/openwrt.git /tmp/yyh_tree
+          mkdir -p package/custom
+          git clone --depth 1 https://github.com/YYH2913/luci-app-mlo.git package/custom/luci-app-mlo || true
+          git clone --depth 1 https://github.com/zzsj0928/luci-theme-liquid.git package/custom/luci-theme-liquid
+          git clone --depth 1 https://github.com/rchen14b/luci-theme-glass.git package/custom/luci-theme-glass || true
+          ./scripts/feeds install -a -f
 
-          # 1. 移植 YYH2913 的 hostapd MLO 脚本与配置
-          if [ -d "/tmp/yyh_tree/package/network/services/hostapd/files" ]; then
-            cp -rf /tmp/yyh_tree/package/network/services/hostapd/files/* package/network/services/hostapd/files/
+          mkdir -p files/etc/uci-defaults
+          cat << 'EOF' > files/etc/uci-defaults/99-liquid-default
+          #!/bin/sh
+          uci -q batch <<-EOT
+            set luci.main.mediaurlbase='/luci-static/liquid'
+            set luci.main.lang='zh_cn'
+            commit luci
+          EOT
+
+          if [ -f /etc/config/wireless ]; then
+            for r in radio0 radio1 radio2; do
+              uci -q set wireless.${r}.disabled='0'
+              uci -q set wireless.${r}.country='US'
+              uci -q delete wireless.default_${r}.disabled
+            done
+            uci commit wireless
+            wifi reload
           fi
+          exit 0
+          EOF
+          chmod +x files/etc/uci-defaults/99-liquid-default
 
-          # 2. 移植 YYH2913 的预置 files
-          if [ -d "/tmp/yyh_tree/files" ]; then
-            mkdir -p files
-            cp -rf /tmp/yyh_tree/files/* files/
-          fi
-
-          # 3. 仅移植 YYH2913 新增的独立主题与非核心插件（隔离官方 core 目录）
-          for d in /tmp/yyh_tree/package/*; do
-            base=$(basename "$d")
-            case "$base" in
-              base-files|boot|devel|feeds|firmware|kernel|libs|network|system|utils) ;;
-              *) cp -rn "$d" package/ 2>/dev/null || true ;;
-            esac
-          done
-
-          # 4. 移植 YYH2913 修改过的 LuCI 无线 MLO 前端界面与主题
-          if [ -d "/tmp/yyh_tree/feeds/luci/modules/luci-mod-network" ]; then
-            cp -rf /tmp/yyh_tree/feeds/luci/modules/luci-mod-network/* feeds/luci/modules/luci-mod-network/
-          fi
-          if [ -d "/tmp/yyh_tree/feeds/luci/themes" ]; then
-            cp -rn /tmp/yyh_tree/feeds/luci/themes/* feeds/luci/themes/ 2>/dev/null || true
-          fi
-
-          # 5. 尝试引入 YYH2913 的 wireless-regdb 补丁
-          if [ -d "/tmp/yyh_tree/package/firmware/wireless-regdb/patches" ]; then
-            cp -rf /tmp/yyh_tree/package/firmware/wireless-regdb/patches/* package/firmware/wireless-regdb/patches/ 2>/dev/null || true
-          fi
-
-          rm -rf /tmp/yyh_tree
-
-      - name: 7. 应用 6GHz 全频段 30dBm 兜底解锁、跳过 CAC 与 Linux 7.3 全模块兼容
+      - name: 7. 应用 6GHz 30dBm 解锁、跳过 CAC 与 Linux 7.3.9 全模块兼容补丁
         working-directory: openwrt
         run: |
           python3 - << 'EOF'
@@ -134,7 +118,6 @@ jobs:
                   s = s.replace("define Build/Prepare\n", "define Build/Prepare\n" + patch_cmd)
                   mk.write_text(s)
 
-          # 全局兼容 Linux 7.3 内核中所有 .mk 的模块内置化及 lib/crypto/libsha3.ko 迁移
           for mod_mk in pathlib.Path("package/kernel/linux/modules").glob("*.mk"):
               cm = mod_mk.read_text(errors="ignore")
               cm = cm.replace(
@@ -148,7 +131,6 @@ jobs:
               )
               mod_mk.write_text(cm)
 
-          # 兜底修复 Linux 7.3 mac80211 backports 中 mac_pton.h 头文件迁移
           mac_mk = pathlib.Path("package/kernel/mac80211/Makefile")
           if mac_mk.exists():
               ms = mac_mk.read_text(errors="ignore")
@@ -157,7 +139,6 @@ jobs:
                   ms = ms.replace("define Build/Prepare\n", "define Build/Prepare\n" + inj)
                   mac_mk.write_text(ms)
 
-          # 移除 Linux 7.3 dtc 已废弃的 -Wno-graph_child_address 参数
           img_mk = pathlib.Path("include/image.mk")
           if img_mk.exists():
               im = img_mk.read_text(errors="ignore")
@@ -165,7 +146,7 @@ jobs:
               img_mk.write_text(im)
           EOF
 
-      - name: 8. 合并配置与下载源码
+      - name: 8. 合并配置（含 Liquid Glass + Glass + MLO + ttyd + UPnP）与下载源码
         working-directory: openwrt
         run: |
           cp ../seed.config .config
@@ -174,52 +155,12 @@ jobs:
           CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
           CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
           CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
+          CONFIG_PACKAGE_luci-theme-liquid=y
+          CONFIG_PACKAGE_luci-theme-glass=y
+          CONFIG_PACKAGE_luci-app-mlo=y
+          CONFIG_PACKAGE_luci-i18n-mlo-zh-cn=y
+          CONFIG_PACKAGE_luci-app-ttyd=y
+          CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
+          CONFIG_PACKAGE_luci-app-upnp=y
+          CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y
           EOF
-          for theme in $(ls feeds/luci/themes/ 2>/dev/null | grep -E "argon|vantage|design|alpha"); do
-            echo "CONFIG_PACKAGE_${theme}=y" >> .config
-            echo "CONFIG_PACKAGE_luci-i18n-${theme#luci-theme-}-zh-cn=y" >> .config
-          done
-          make defconfig
-          make download -j$(nproc)
-          find dl -size -1024c -exec rm -f {} \;
-          make download -j$(nproc)
-
-      - name: 9. 前哨快速验证（内核前置、RegDB 与 hostapd 编译测试）
-        working-directory: openwrt
-        run: |
-          make tools/install -j$(nproc)
-          make toolchain/install -j$(nproc)
-          make target/linux/compile -j$(nproc) || make target/linux/compile -j1 V=s
-          make package/firmware/wireless-regdb/compile -j$(nproc) || (rm -f package/firmware/wireless-regdb/patches/* && make package/firmware/wireless-regdb/compile -j1 V=s)
-          make package/network/services/hostapd/compile -j$(nproc) || make package/network/services/hostapd/compile -j1 V=s
-
-      - name: 10. 编译完整固件
-        working-directory: openwrt
-        run: |
-          make -j$(nproc) || make -j1 V=s
-
-      - name: 11. 打包并上传固件产物 (Artifacts)
-        uses: actions/upload-artifact@v4
-        with:
-          name: XR1710G-7.3.9-Final-${{ github.run_number }}
-          path: |
-            openwrt/bin/targets/airoha/an7581/*.itb
-            openwrt/bin/targets/airoha/an7581/*.bin
-            openwrt/bin/targets/airoha/an7581/*.manifest
-            openwrt/bin/targets/airoha/an7581/sha256sums
-          retention-days: 14
-
-      - name: 12. 自动发布固件到仓库 Releases
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v7.3.9-build-${{ github.run_number }}
-          name: XR1710G OpenWrt 7.3.9 (MLO + 30dBm) #${{ github.run_number }}
-          body: |
-            - **目标硬件**: Gemtek XR1710G (`airoha/an7581`)
-            - **内核版本**: Linux 7.3.9 (`OpenWRT-fanboy/OpenW1700k` `kernel73`)
-            - **无线特性**: Wi-Fi 7 三频 MLO + 6GHz 320MHz 30dBm 解锁 + 跳过 CAC
-          files: |
-            openwrt/bin/targets/airoha/an7581/*.itb
-            openwrt/bin/targets/airoha/an7581/*.bin
-            openwrt/bin/targets/airoha/an7581/*.manifest
-            openwrt/bin/targets/airoha/an7581/sha256sums
