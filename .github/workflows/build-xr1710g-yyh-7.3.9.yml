@@ -196,22 +196,25 @@ jobs:
           make package/network/services/hostapd/compile -j$(nproc) || make package/network/services/hostapd/compile -j1 V=s
           make package/kernel/mac80211/compile -j$(nproc) || make package/kernel/mac80211/compile -j1 V=s
 
-          mkdir -p build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers
-          rm -f build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers
-          BP_DIR="build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/mac80211-regular/backports-7.2"
-          LINUX_DIR="build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/linux-7.3.9"
+          SYM_OUT="$PWD/build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers"
+          BP_DIR="$PWD/build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/mac80211-regular/backports-7.2"
+          LINUX_DIR="$PWD/build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/linux-7.3.9"
+          mkdir -p "$(dirname "$SYM_OUT")"
+          rm -f "$SYM_OUT"
 
           if [ -s "$BP_DIR/Module.symvers" ]; then
-            cp -vf "$BP_DIR/Module.symvers" build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers
+            cp -vf "$BP_DIR/Module.symvers" "$SYM_OUT"
           else
-            "$LINUX_DIR/scripts/mod/modpost" -m -i "$LINUX_DIR/Module.symvers" \
-              -o build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers \
-              "$BP_DIR/net/wireless/cfg80211.o" \
-              "$BP_DIR/net/mac80211/mac80211.o"
+            (
+              cd "$BP_DIR"
+              "$LINUX_DIR/scripts/mod/modpost" -m -i "$LINUX_DIR/Module.symvers" -o "$SYM_OUT" \
+                net/wireless/cfg80211.o \
+                net/mac80211/mac80211.o
+            )
           fi
 
           echo "=== mac80211.symvers 前 5 行校验 ==="
-          head -n 5 build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers
+          head -n 5 "$SYM_OUT"
 
           make package/kernel/mt76/compile -j$(nproc) || make package/kernel/mt76/compile -j1 V=s
 
