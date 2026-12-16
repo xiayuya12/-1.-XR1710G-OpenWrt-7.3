@@ -25,12 +25,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd python3-cryptography
 
-      - name: 3. 直接拉取 YYH2913/openwrt 作为完整底包
+      - name: 3. 拉取 YYH2913/openwrt 底包并移植 OpenW1700k (kernel73) Linux 7.3.9 内核与无线驱动
         run: |
           git clone --depth 1 https://github.com/YYH2913/openwrt.git openwrt
-
-      - name: 4. 仅替换 OpenWRT-fanboy/OpenW1700k (kernel73) 的 Linux 7.3.9 内核与无线驱动
-        run: |
           git clone --depth 1 -b kernel73 https://github.com/OpenWRT-fanboy/OpenW1700k.git /tmp/w1700k
           rm -rf openwrt/target/linux/airoha openwrt/target/linux/generic
           cp -rf /tmp/w1700k/target/linux/airoha openwrt/target/linux/
@@ -45,15 +42,12 @@ jobs:
           fi
           rm -rf /tmp/w1700k
 
-      - name: 5. 更新并安装 YYH2913 原生 Feeds 源
+      - name: 4. 更新 Feeds 并集成 MLO、Liquid Glass 双主题与首启无线配置
         working-directory: openwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: 6. 补充 YYH2913/luci-app-mlo、Liquid Glass 液态玻璃主题与首启自动开启无线脚本
-        working-directory: openwrt
-        run: |
           mkdir -p package/custom
           git clone --depth 1 https://github.com/YYH2913/luci-app-mlo.git package/custom/luci-app-mlo || true
           git clone --depth 1 https://github.com/zzsj0928/luci-theme-liquid.git package/custom/luci-theme-liquid
@@ -82,12 +76,13 @@ jobs:
           EOF
           chmod +x files/etc/uci-defaults/99-liquid-default
 
-      - name: 7. 应用 6GHz 30dBm 解锁、跳过 CAC 与 Linux 7.3.9 全模块兼容补丁
+      - name: 5. 应用 30dBm 功率解锁、跳过 CAC 与 Linux 7.3.9 全模块兼容补丁
         working-directory: openwrt
         run: |
           python3 - << 'EOF'
           import pathlib, re
 
+          # 1. 解锁 US/CN 30dBm 发射功率与 6GHz 320MHz 频宽
           db_files = list(pathlib.Path("package/firmware/wireless-regdb").glob("**/db.txt"))
           unlock_block = """
           country US: DFS-FCC
@@ -110,14 +105,15 @@ jobs:
               txt = re.sub(r"country (US|CN):.*?(?=\ncountry |\Z)", "", txt, flags=re.S)
               f.write_text(txt.rstrip() + "\n" + unlock_block)
 
-          mk_files = list(pathlib.Path("package/network/services/hostapd").glob("Makefile"))
-          for mk in mk_files:
+          # 2. hostapd 跳过雷达 CAC 等待
+          for mk in pathlib.Path("package/network/services/hostapd").glob("Makefile"):
               s = mk.read_text(errors="ignore")
               if "src/ap/dfs.c" not in s and "define Build/Prepare" in s:
                   patch_cmd = "\t$(SED) 's/int hostapd_dfs_complete_cac(/int hostapd_dfs_complete_cac(struct hostapd_iface *iface, int success, int freq, int ht_enabled, int chan_offset, int chan_width, int cf1, int cf2) { return 1; }\\nint _unused_orig_cac(/g' $(PKG_BUILD_DIR)/src/ap/dfs.c\n"
                   s = s.replace("define Build/Prepare\n", "define Build/Prepare\n" + patch_cmd)
                   mk.write_text(s)
 
+          # 3. 兼容 Linux 7.3.9 内核模块路径变更（如 libsha3.ko）并防止缺省 .ko 报错
           for mod_mk in pathlib.Path("package/kernel/linux/modules").glob("*.mk"):
               cm = mod_mk.read_text(errors="ignore")
               cm = cm.replace(
@@ -131,6 +127,7 @@ jobs:
               )
               mod_mk.write_text(cm)
 
+          # 4. 修复 mac80211 在 7.3.9 下缺失 mac_pton.h 的编译错误
           mac_mk = pathlib.Path("package/kernel/mac80211/Makefile")
           if mac_mk.exists():
               ms = mac_mk.read_text(errors="ignore")
@@ -139,6 +136,7 @@ jobs:
                   ms = ms.replace("define Build/Prepare\n", "define Build/Prepare\n" + inj)
                   mac_mk.write_text(ms)
 
+          # 5. 移除 GCC 14 不支持的旧版设备树编译参数
           img_mk = pathlib.Path("include/image.mk")
           if img_mk.exists():
               im = img_mk.read_text(errors="ignore")
@@ -146,13 +144,15 @@ jobs:
               img_mk.write_text(im)
           EOF
 
-      - name: 8. 合并配置（含 Liquid Glass + Glass + MLO + ttyd + UPnP）与下载源码
+      - name: 6. 合并配置（开启 ccache 与全功能插件）并下载源码包
         working-directory: openwrt
         run: |
           rm -rf package/network/utils/linux-atm
           cp ../seed.config .config
           cat << 'EOF' >> .config
+          CONFIG_CCACHE=y
           CONFIG_TESTING_KERNEL=y
+          CONFIG_IGNORE_ERRORS=y
           CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
           CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
           CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
@@ -168,14 +168,22 @@ jobs:
           # CONFIG_PACKAGE_libatm is not set
           # CONFIG_PACKAGE_ppp-mod-pppoa is not set
           # CONFIG_PACKAGE_kmod-atm is not set
-          CONFIG_IGNORE_ERRORS=y
           EOF
           make defconfig
           make download -j$(nproc)
           find dl -size -1024c -exec rm -f {} \;
           make download -j$(nproc)
 
-      - name: 9. 前哨快速验证 (内核前置、RegDB 与 hostapd 编译测试)
+      - name: 7. 恢复 ccache 编译缓存
+        uses: actions/cache@v4
+        with:
+          path: openwrt/.ccache
+          key: ccache-xr1710g-7.3.9-${{ hashFiles('seed.config') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-xr1710g-7.3.9-${{ hashFiles('seed.config') }}-
+            ccache-xr1710g-7.3.9-
+
+      - name: 8. 前哨验证（工具链、内核、mac80211 符号表重建与 mt76 驱动）
         working-directory: openwrt
         run: |
           make tools/install -j$(nproc)
@@ -184,31 +192,51 @@ jobs:
           make package/firmware/wireless-regdb/compile -j$(nproc) || (rm -f package/firmware/wireless-regdb/patches/* && make package/firmware/wireless-regdb/compile -j1 V=s)
           make package/network/services/hostapd/compile -j$(nproc) || make package/network/services/hostapd/compile -j1 V=s
           make package/kernel/mac80211/compile -j$(nproc) || make package/kernel/mac80211/compile -j1 V=s
+
           python3 - << 'EOF'
           import glob, subprocess, os
+
           sym_out = "build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers"
           os.makedirs(os.path.dirname(sym_out), exist_ok=True)
           syms = {}
+
+          # 优先读取已生成的标准 4 列 Module.symvers
           for f in glob.glob("build_dir/**/Module.symvers", recursive=True):
-              if "linux-7.3.9" not in f and "symvers" not in f:
-                  for line in open(f, errors="ignore"):
-                      parts = line.strip().split("\t")
-                      if len(parts) >= 2:
-                          syms[parts[1]] = line.strip()
+              if "linux-7.3.9" not in f and "symvers" not in f and os.path.getsize(f) > 0:
+                  with open(f, errors="ignore") as fp:
+                      for line in fp:
+                          parts = line.rstrip("\r\n").split("\t")
+                          if len(parts) >= 4 and parts[0].startswith("0x") and parts[1]:
+                              syms[parts[1]] = "\t".join(parts[:4])
+
+          # 若未找到有效符号表，直接从编好的 mac80211.ko / cfg80211.ko 提取导出符号
           if not syms:
-              nm = glob.glob("staging_dir/toolchain-*/bin/*-nm")[0]
-              for ko in glob.glob("build_dir/**/mac80211.ko", recursive=True) + glob.glob("build_dir/**/cfg80211.ko", recursive=True):
-                  out = subprocess.check_output([nm, "-g", ko], text=True, errors="ignore")
-                  for line in out.splitlines():
-                      if "__ksymtab_" in line:
-                          name = line.split("__ksymtab_")[-1].strip()
-                          syms[name] = f"0x00000000\t{name}\t{ko}\tEXPORT_SYMBOL"
-          open(sym_out, "w").write("\n".join(syms.values()) + "\n")
-          print(f"成功写入 {len(syms)} 个 mac80211/cfg80211 导出符号到 {sym_out}")
+              nm_list = glob.glob("staging_dir/toolchain-*/bin/*-nm")
+              if nm_list:
+                  nm = nm_list[0]
+                  for ko in glob.glob("build_dir/**/mac80211.ko", recursive=True) + glob.glob("build_dir/**/cfg80211.ko", recursive=True):
+                      mod_name = "net/mac80211/mac80211" if "mac80211" in os.path.basename(ko) else "net/wireless/cfg80211"
+                      out = subprocess.check_output([nm, "-g", ko], text=True, errors="ignore")
+                      for line in out.splitlines():
+                          if "__ksymtab_" in line:
+                              raw = line.split("__ksymtab_")[-1].strip()
+                              name = raw.split()[0]
+                              if name and name.isidentifier():
+                                  syms[name] = f"0x00000000\t{name}\t{mod_name}\tEXPORT_SYMBOL"
+
+          # 严格校验输出，避免生成空文件导致 modpost parse error
+          if syms:
+              with open(sym_out, "w") as fp:
+                  fp.write("\n".join(syms.values()) + "\n")
+          elif os.path.exists(sym_out):
+              os.remove(sym_out)
+
+          print(f"成功写入 {len(syms)} 个合法导出符号到 {sym_out}")
           EOF
+
           make package/kernel/mt76/compile -j$(nproc) || make package/kernel/mt76/compile -j1 V=s
 
-      - name: 10. 编译完整固件
+      - name: 9. 编译完整固件
         working-directory: openwrt
         run: |
           set -o pipefail
@@ -221,7 +249,7 @@ jobs:
             }
           fi
 
-      - name: 11. 打包并上传固件产物 (Artifacts)
+      - name: 10. 打包并上传固件产物 (Artifacts)
         uses: actions/upload-artifact@v4
         with:
           name: XR1710G-YYH-7.3.9-LiquidGlass-${{ github.run_number }}
@@ -232,7 +260,7 @@ jobs:
             openwrt/bin/targets/airoha/an7581/sha256sums
           retention-days: 14
 
-      - name: 12. 自动发布固件到仓库 Releases
+      - name: 11. 自动发布固件到仓库 Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v-yyh-7.3.9-liquid-${{ github.run_number }}
