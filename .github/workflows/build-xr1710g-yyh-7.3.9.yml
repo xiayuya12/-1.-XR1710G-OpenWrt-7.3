@@ -156,6 +156,13 @@ jobs:
                   inj = '\t[ -f "$(LINUX_DIR)/include/linux/mac_pton.h" ] && $(SED) \'1i #include <linux/mac_pton.h>\' $(PKG_BUILD_DIR)/net/wireless/sysfs.c || true\n'
                   ms = ms.replace("define Build/Prepare\n", "define Build/Prepare\n" + inj)
                   mac_mk.write_text(ms)
+
+          # 移除 Linux 7.3 dtc 已废弃的 -Wno-graph_child_address 参数
+          img_mk = pathlib.Path("include/image.mk")
+          if img_mk.exists():
+              im = img_mk.read_text(errors="ignore")
+              im = im.replace("-Wno-graph_child_address", "")
+              img_mk.write_text(im)
           EOF
 
       - name: 8. 合并配置与下载源码
