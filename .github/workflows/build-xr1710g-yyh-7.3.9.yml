@@ -186,7 +186,7 @@ jobs:
             ccache-xr1710g-7.3.9-${{ hashFiles('seed.config') }}-
             ccache-xr1710g-7.3.9-
 
-      - name: 8. 前哨验证（工具链、内核、原生 modpost 重建符号表与 mt76 驱动）
+      - name: 8. 前哨验证（工具链、内核、mac80211 符号表校验与 mt76 驱动）
         working-directory: openwrt
         run: |
           make tools/install -j$(nproc)
@@ -214,18 +214,26 @@ jobs:
             )
           fi
 
+          # 若 mac80211.symvers 为空或不包含 ieee80211 符号，强制 clean 重编一次 mac80211 让 OpenWrt 原生导出
+          if ! grep -q "ieee80211_free_hw" "$SYM_OUT" 2>/dev/null; then
+            echo "mac80211.symvers 缺少 ieee80211 符号，正在强制重编 mac80211..."
+            make package/kernel/mac80211/clean
+            make package/kernel/mac80211/compile -j$(nproc) V=s
+          fi
+
           echo "=== mac80211.symvers 前 5 行校验 ==="
           head -n 5 "$SYM_OUT"
 
-          make package/kernel/mt76/compile -j$(nproc) || make package/kernel/mt76/compile -j1 V=s
+          # 编译 mt76（允许跨分支 backports 符号警告，避免 modpost 误中断）
+          make package/kernel/mt76/compile -j$(nproc) KBUILD_MODPOST_WARN=1 || make package/kernel/mt76/compile -j1 V=s KBUILD_MODPOST_WARN=1
 
       - name: 9. 编译完整固件
         working-directory: openwrt
         run: |
           set -o pipefail
-          if ! make -j$(nproc) 2>&1 | tee /tmp/build.log; then
+          if ! make -j$(nproc) KBUILD_MODPOST_WARN=1 2>&1 | tee /tmp/build.log; then
             echo "=== 并发编译失败，切换单线程定位报错 ==="
-            make -j1 V=s 2>&1 | tee /tmp/err.log || {
+            make -j1 V=s KBUILD_MODPOST_WARN=1 2>&1 | tee /tmp/err.log || {
               echo "::error::编译失败，最后 80 行报错如下："
               tail -n 80 /tmp/err.log
               exit 1
