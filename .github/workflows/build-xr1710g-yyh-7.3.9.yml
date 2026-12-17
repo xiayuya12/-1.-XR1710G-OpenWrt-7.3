@@ -207,7 +207,8 @@ jobs:
           else
             (
               cd "$BP_DIR"
-              "$LINUX_DIR/scripts/mod/modpost" -m -i "$LINUX_DIR/Module.symvers" -o "$SYM_OUT" \
+              "$LINUX_DIR/scripts/mod/modpost" -m -w -i "$LINUX_DIR/Module.symvers" -o "$SYM_OUT" \
+                compat/compat.o \
                 net/wireless/cfg80211.o \
                 net/mac80211/mac80211.o
             )
