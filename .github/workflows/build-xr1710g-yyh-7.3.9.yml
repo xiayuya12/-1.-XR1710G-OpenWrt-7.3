@@ -147,6 +147,9 @@ jobs:
               img_mk.write_text(im)
           EOF
 
+          # 6. 屏蔽无需且缺失 U-Boot 依赖的 chainload-uboot.itb 打包项
+          sed -i 's/chainload-uboot.itb//g' target/linux/airoha/image/an7581.mk || true
+
       - name: 6. 合并配置（开启 ccache 与全功能插件）并下载源码包
         working-directory: openwrt
         run: |
