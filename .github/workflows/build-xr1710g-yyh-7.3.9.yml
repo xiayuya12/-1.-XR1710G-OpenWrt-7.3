@@ -45,7 +45,7 @@ jobs:
           fi
           rm -rf /tmp/w1700k
 
-      - name: 4. 更新 Feeds 并集成 MLO、Liquid Glass 双主题与首启无线配置
+      - name: 4. 更新 Feeds、集成 MLO 与双主题，并固化开机无线驱动加载顺序
         working-directory: openwrt
         run: |
           ./scripts/feeds update -a
@@ -78,6 +78,14 @@ jobs:
           exit 0
           EOF
           chmod +x files/etc/uci-defaults/99-liquid-default
+
+          mkdir -p files/etc/modules.d
+          cat << 'EOF' > files/etc/modules.d/50-wifi-mt7996
+          mac80211
+          mt76
+          mt76-connac-lib
+          mt7996e
+          EOF
 
       - name: 5. 应用 30dBm 功率解锁、跳过 CAC 与 Linux 7.3.9 全模块兼容补丁
         working-directory: openwrt
@@ -263,7 +271,7 @@ jobs:
             - **源码底座**: `YYH2913/openwrt` + `OpenWRT-fanboy/OpenW1700k` (`kernel73` Linux 7.3.9)
             - **目标硬件**: Gemtek XR1710G (`airoha/an7581`)
             - **界面与插件**: `luci-theme-liquid` 液态玻璃默认主题（内置 `luci-theme-glass` 可选） + `luci-app-mlo` + `ttyd` + `UPnP`
-            - **无线特性**: 开机自动启用三频无线 + Wi-Fi 7 三频 MLO + 6GHz 320MHz 30dBm 解锁 + 跳过 CAC
+            - **无线特性**: 内置 `/etc/modules.d/50-wifi-mt7996` 固化加载顺序 + 开机自动启用三频无线 + Wi-Fi 7 三频 MLO + 6GHz 320MHz 30dBm 解锁 + 跳过 CAC
           files: |
             openwrt/bin/targets/airoha/an7581/*.itb
             openwrt/bin/targets/airoha/an7581/*.bin
