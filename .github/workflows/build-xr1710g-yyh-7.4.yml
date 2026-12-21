@@ -56,6 +56,7 @@ jobs:
             commit luci
           EOT
           uci -q set network.lan.ipaddr='192.168.19.1'
+          uci -q set network.lan.netmask='255.255.255.0'
           uci -q commit network
 
           if [ -f /etc/config/wireless ]; then
