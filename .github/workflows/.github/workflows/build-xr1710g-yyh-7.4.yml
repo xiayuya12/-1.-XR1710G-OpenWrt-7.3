@@ -1,0 +1,304 @@
+name: Build YYH2913 OpenWrt (Kernel 7.4 + MLO + Liquid Glass + Anti-DFS) for XR1710G
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-xr1710g-yyh-7.4.yml'
+      - 'seed.config'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: 1. 检出当前仓库配置
+        uses: actions/checkout@v4
+
+      - name: 2. 清理磁盘空间与安装编译依赖（含 apt 镜像延迟重试）
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          for i in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y --fix-missing ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd python3-cryptography && break
+            echo "apt 遇到镜像源同步延迟，5 秒后重试 ($i/3)..."
+            sleep 5
+          done
+
+      - name: 3. 拉取 YYH2913/openwrt 底包并移植 OpenW1700k Linux 7.4 内核与驱动适配树
+        run: |
+          git clone --depth 1 https://github.com/YYH2913/openwrt.git openwrt
+          if ! git clone --depth 1 -b kernel74.new https://github.com/OpenWRT-fanboy/OpenW1700k.git /tmp/w1700k; then
+            echo "kernel74.new 不存在，尝试拉取 kernel74 分支..."
+            git clone --depth 1 -b kernel74 https://github.com/OpenWRT-fanboy/OpenW1700k.git /tmp/w1700k
+          fi
+          rm -rf openwrt/target/linux/airoha openwrt/target/linux/generic
+          cp -rf /tmp/w1700k/target/linux/airoha openwrt/target/linux/
+          cp -rf /tmp/w1700k/target/linux/generic openwrt/target/linux/
+          for f in /tmp/w1700k/include/kernel-7.4*; do
+            [ -e "$f" ] && cp -rf "$f" openwrt/include/
+          done
+          if [ -d "/tmp/w1700k/package/kernel/mac80211" ]; then
+            rm -rf openwrt/package/kernel/mac80211
+            cp -rf /tmp/w1700k/package/kernel/mac80211 openwrt/package/kernel/
+          fi
+          if [ -d "/tmp/w1700k/package/kernel/mt76" ]; then
+            rm -rf openwrt/package/kernel/mt76
+            cp -rf /tmp/w1700k/package/kernel/mt76 openwrt/package/kernel/
+          fi
+          rm -rf /tmp/w1700k
+
+      - name: 4. 更新 Feeds、集成 MLO 与双主题，并固化开机无线驱动加载顺序
+        working-directory: openwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+          mkdir -p package/custom
+          git clone --depth 1 https://github.com/YYH2913/luci-app-mlo.git package/custom/luci-app-mlo || true
+          git clone --depth 1 https://github.com/zzsj0928/luci-theme-liquid.git package/custom/luci-theme-liquid
+          git clone --depth 1 https://github.com/rchen14b/luci-theme-glass.git package/custom/luci-theme-glass || true
+          ./scripts/feeds install -a -f
+
+          mkdir -p files/etc/uci-defaults
+          cat << 'EOF' > files/etc/uci-defaults/99-liquid-default
+          #!/bin/sh
+          uci -q batch <<-EOT
+            set luci.main.mediaurlbase='/luci-static/liquid'
+            set luci.main.lang='zh_cn'
+            commit luci
+          EOT
+
+          if [ -f /etc/config/wireless ]; then
+            for r in radio0 radio1 radio2; do
+              uci -q set wireless.${r}.disabled='0'
+              uci -q set wireless.${r}.country='US'
+              uci -q delete wireless.default_${r}.disabled
+            done
+            uci commit wireless
+            wifi reload
+          fi
+          exit 0
+          EOF
+          chmod +x files/etc/uci-defaults/99-liquid-default
+
+          mkdir -p files/etc/modules.d
+          cat << 'EOF' > files/etc/modules.d/50-wifi-mt7996
+          mac80211
+          mt76
+          mt76-connac-lib
+          mt7996e
+          EOF
+
+      - name: 5. 锁定 Linux 7.4 正式版校验值、应用 30dBm/防 DFS 与 7.4 兼容补丁
+        working-directory: openwrt
+        run: |
+          python3 - << 'EOF'
+          import pathlib, re, urllib.request
+
+          # 0. 自动同步 Linux 7.4 正式版 SHA256（若已存在 kernel-7.4）
+          candidates = list(pathlib.Path(".").glob("**/kernel-7.4"))
+          if candidates:
+              k74 = candidates[0]
+              s = k74.read_text(errors="ignore")
+              sha_text = urllib.request.urlopen("https://cdn.kernel.org/pub/linux/kernel/v7.x/sha256sums.asc", timeout=30).read().decode()
+              m = re.search(r'([0-9a-f]{64})\s+linux-7\.4\.tar\.xz', sha_text)
+              if m:
+                  s = re.sub(r'LINUX_VERSION-7\.4\s*=\s*\.\d+', 'LINUX_VERSION-7.4 = ', s)
+                  if re.search(r'LINUX_KERNEL_HASH-7\.4[^\n]*=', s):
+                      s = re.sub(r'LINUX_KERNEL_HASH-7\.4[^\n]*=\s*[0-9a-f]{64}', f'LINUX_KERNEL_HASH-7.4 = {m.group(1)}', s, count=1)
+                  else:
+                      s += f'\nLINUX_KERNEL_HASH-7.4 = {m.group(1)}\n'
+                  k74.write_text(s)
+                  print(f"Synced {k74} to Linux 7.4 release (SHA256: {m.group(1)})")
+              else:
+                  print("WARN: linux-7.4.tar.xz not found in sha256sums.asc, keeping existing kernel-7.4 version.")
+          else:
+              print("WARN: kernel-7.4 not found in tree, keeping kernel version from OpenW1700k.")
+
+          # 1. 解锁 US/CN 30dBm 发射功率与 6GHz 320MHz 频宽
+          db_files = list(pathlib.Path("package/firmware/wireless-regdb").glob("**/db.txt"))
+          unlock_block = """
+          country US: DFS-FCC
+          \t(2400 - 2483.5 @ 40), (30)
+          \t(5150 - 5250 @ 80), (30), AUTO-BW
+          \t(5250 - 5350 @ 80), (24), DFS, AUTO-BW
+          \t(5470 - 5730 @ 160), (24), DFS
+          \t(5735 - 5895 @ 160), (30)
+          \t(5925 - 7125 @ 320), (30), AUTO-BW
+
+          country CN: DFS-FCC
+          \t(2400 - 2483.5 @ 40), (30)
+          \t(5150 - 5350 @ 160), (30), AUTO-BW
+          \t(5470 - 5725 @ 160), (30), AUTO-BW
+          \t(5725 - 5895 @ 160), (33)
+          \t(5925 - 7125 @ 320), (30), AUTO-BW
+          """
+          for f in db_files:
+              txt = f.read_text(errors="ignore")
+              txt = re.sub(r"country (US|CN):.*?(?=\ncountry |\Z)", "", txt, flags=re.S)
+              f.write_text(txt.rstrip() + "\n" + unlock_block)
+
+          # 2. hostapd 跳过雷达 CAC 等待
+          for mk in pathlib.Path("package/network/services/hostapd").glob("Makefile"):
+              s = mk.read_text(errors="ignore")
+              if "src/ap/dfs.c" not in s and "define Build/Prepare" in s:
+                  patch_cmd = "\t$(SED) 's/int hostapd_dfs_complete_cac(/int hostapd_dfs_complete_cac(struct hostapd_iface *iface, int success, int freq, int ht_enabled, int chan_offset, int chan_width, int cf1, int cf2) { return 1; }\\nint _unused_orig_cac(/g' $(PKG_BUILD_DIR)/src/ap/dfs.c\n"
+                  s = s.replace("define Build/Prepare\n", "define Build/Prepare\n" + patch_cmd)
+                  mk.write_text(s)
+
+          # 3. 兼容 Linux 7.4 内核模块路径变更（如 libsha3.ko）并防止缺省 .ko 报错
+          for mod_mk in pathlib.Path("package/kernel/linux/modules").glob("*.mk"):
+              cm = mod_mk.read_text(errors="ignore")
+              cm = cm.replace(
+                  "$(LINUX_DIR)/crypto/sha3_generic.ko",
+                  "$(wildcard $(LINUX_DIR)/crypto/sha3_generic.ko $(LINUX_DIR)/lib/crypto/libsha3.ko)"
+              )
+              cm = re.sub(
+                  r'(?<!\$\(wildcard )(\$\(LINUX_DIR\)/[A-Za-z0-9_./-]+\.ko)(?!\))',
+                  r'$(wildcard \1)',
+                  cm
+              )
+              mod_mk.write_text(cm)
+
+          # 4. 修复 mac80211 在 7.x 下可能缺失 mac_pton.h 的编译错误
+          mac_mk = pathlib.Path("package/kernel/mac80211/Makefile")
+          if mac_mk.exists():
+              ms = mac_mk.read_text(errors="ignore")
+              if "mac_pton.h" not in ms and "define Build/Prepare" in ms:
+                  inj = '\t[ -f "$(LINUX_DIR)/include/linux/mac_pton.h" ] && $(SED) \'1i #include <linux/mac_pton.h>\' $(PKG_BUILD_DIR)/net/wireless/sysfs.c || true\n'
+                  ms = ms.replace("define Build/Prepare\n", "define Build/Prepare\n" + inj)
+                  mac_mk.write_text(ms)
+
+          # 5. 移除 GCC 14 / 新版 dtc 不支持的旧参数
+          img_mk = pathlib.Path("include/image.mk")
+          if img_mk.exists():
+              im = img_mk.read_text(errors="ignore")
+              im = im.replace("-Wno-graph_child_address", "")
+              img_mk.write_text(im)
+          EOF
+
+          # 6. 屏蔽无需且缺失 U-Boot 依赖的 chainload-uboot.itb 打包项
+          sed -i 's/chainload-uboot.itb//g' target/linux/airoha/image/an7581.mk || true
+
+      - name: 6. 合并配置（开启 ccache 与全功能插件）并下载源码包
+        working-directory: openwrt
+        run: |
+          rm -rf package/network/utils/linux-atm
+          cp ../seed.config .config
+          cat << 'EOF' >> .config
+          CONFIG_CCACHE=y
+          CONFIG_TESTING_KERNEL=y
+          CONFIG_IGNORE_ERRORS=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
+          CONFIG_PACKAGE_luci-theme-liquid=y
+          CONFIG_PACKAGE_luci-theme-glass=y
+          CONFIG_PACKAGE_luci-app-mlo=y
+          CONFIG_PACKAGE_luci-i18n-mlo-zh-cn=y
+          CONFIG_PACKAGE_luci-app-ttyd=y
+          CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
+          CONFIG_PACKAGE_luci-app-upnp=y
+          CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y
+          # CONFIG_PACKAGE_linux-atm is not set
+          # CONFIG_PACKAGE_libatm is not set
+          # CONFIG_PACKAGE_ppp-mod-pppoa is not set
+          # CONFIG_PACKAGE_kmod-atm is not set
+          EOF
+          make defconfig
+          make download -j$(nproc)
+          find dl -size -1024c -exec rm -f {} \;
+          make download -j$(nproc)
+
+      - name: 7. 恢复 ccache 编译缓存
+        uses: actions/cache@v4
+        with:
+          path: openwrt/.ccache
+          key: ccache-xr1710g-7.4-${{ hashFiles('seed.config') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-xr1710g-7.4-${{ hashFiles('seed.config') }}-
+            ccache-xr1710g-7.4-
+            ccache-xr1710g-7.3.9-
+
+      - name: 8. 前哨验证（工具链、内核、mac80211 符号表校验与 mt76 驱动）
+        working-directory: openwrt
+        run: |
+          make tools/install -j$(nproc)
+          make toolchain/install -j$(nproc)
+          make target/linux/compile -j$(nproc) || make target/linux/compile -j1 V=s
+          make package/firmware/wireless-regdb/compile -j$(nproc) || (rm -f package/firmware/wireless-regdb/patches/* && make package/firmware/wireless-regdb/compile -j1 V=s)
+          make package/network/services/hostapd/compile -j$(nproc) || make package/network/services/hostapd/compile -j1 V=s
+          make package/kernel/mac80211/compile -j$(nproc) || make package/kernel/mac80211/compile -j1 V=s
+
+          SYM_OUT="$PWD/build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/symvers/mac80211.symvers"
+          BP_DIR="$(find "$PWD/build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581/mac80211-regular" -maxdepth 1 -type d -name 'backports-*' | head -n 1)"
+          LINUX_DIR="$(find "$PWD/build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581" -maxdepth 1 -type d -name 'linux-7.4*' | head -n 1)"
+          mkdir -p "$(dirname "$SYM_OUT")"
+          rm -f "$SYM_OUT"
+
+          if [ -n "$BP_DIR" ] && [ -s "$BP_DIR/Module.symvers" ]; then
+            cp -vf "$BP_DIR/Module.symvers" "$SYM_OUT"
+          elif [ -n "$BP_DIR" ] && [ -n "$LINUX_DIR" ]; then
+            (
+              cd "$BP_DIR"
+              "$LINUX_DIR/scripts/mod/modpost" -m -w -i "$LINUX_DIR/Module.symvers" -o "$SYM_OUT" \
+                compat/compat.o \
+                net/wireless/cfg80211.o \
+                net/mac80211/mac80211.o
+            )
+          fi
+
+          if ! grep -q "ieee80211_free_hw" "$SYM_OUT" 2>/dev/null; then
+            echo "mac80211.symvers 缺少 ieee80211 符号，正在强制重编 mac80211..."
+            make package/kernel/mac80211/clean
+            make package/kernel/mac80211/compile -j$(nproc) V=s
+          fi
+
+          echo "=== mac80211.symvers 前 5 行校验 ==="
+          head -n 5 "$SYM_OUT" || true
+
+          make package/kernel/mt76/compile -j$(nproc) KBUILD_MODPOST_WARN=1 || make package/kernel/mt76/compile -j1 V=s KBUILD_MODPOST_WARN=1
+
+      - name: 9. 编译完整固件
+        working-directory: openwrt
+        run: |
+          set -o pipefail
+          if ! make -j$(nproc) KBUILD_MODPOST_WARN=1 2>&1 | tee /tmp/build.log; then
+            echo "=== 并发编译失败，切换单线程定位报错 ==="
+            make -j1 V=s KBUILD_MODPOST_WARN=1 2>&1 | tee /tmp/err.log || {
+              echo "::error::编译失败，最后 80 行报错如下："
+              tail -n 80 /tmp/err.log
+              exit 1
+            }
+          fi
+
+      - name: 10. 打包并上传固件产物 (Artifacts)
+        uses: actions/upload-artifact@v4
+        with:
+          name: XR1710G-YYH-7.4-LiquidGlass-${{ github.run_number }}
+          path: |
+            openwrt/bin/targets/airoha/an7581/*.itb
+            openwrt/bin/targets/airoha/an7581/*.bin
+            openwrt/bin/targets/airoha/an7581/*.manifest
+            openwrt/bin/targets/airoha/an7581/sha256sums
+          retention-days: 14
+
+      - name: 11. 自动发布固件到仓库 Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v-yyh-7.4-liquid-${{ github.run_number }}
+          name: XR1710G YYH2913 OpenWrt 7.4 (Liquid Glass + MLO + 30dBm) #${{ github.run_number }}
+          body: |
+            - **源码底座**: `YYH2913/openwrt` + `OpenWRT-fanboy/OpenW1700k` (`kernel74.new`/`kernel74` Linux 7.4)
+            - **目标硬件**: Gemtek XR1710G (`airoha/an7581`)
+            - **界面与插件**: `luci-theme-liquid` 液态玻璃默认主题（内置 `luci-theme-glass` 可选） + `luci-app-mlo` + `ttyd` + `UPnP`
+            - **无线特性**: 内置 `/etc/modules.d/50-wifi-mt7996` 固化加载顺序 + 开机自动启用三频无线 + Wi-Fi 7 三频 MLO + 6GHz 320MHz 30dBm 解锁 + 跳过 CAC
+          files: |
+            openwrt/bin/targets/airoha/an7581/*.itb
+            openwrt/bin/targets/airoha/an7581/*.bin
+            openwrt/bin/targets/airoha/an7581/*.manifest
+            openwrt/bin/targets/airoha/an7581/sha256sums
