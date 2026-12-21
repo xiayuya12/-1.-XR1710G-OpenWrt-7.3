@@ -1,4 +1,4 @@
-name: Build YYH2913 OpenWrt (Kernel 7.4 + MLO + Liquid Glass + Anti-DFS) for XR1710G
+name: Build OpenWrt (Kernel 7.4 + MLO + Liquid Glass + Anti-DFS) for XR1710G
 
 on:
   workflow_dispatch:
@@ -28,28 +28,12 @@ jobs:
             sleep 5
           done
 
-      - name: 3. 拉取 YYH2913/openwrt 底包并移植 OpenW1700k Linux 7.4 内核与驱动适配树
+      - name: 3. 直接拉取 OpenW1700k Linux 7.4 完整底包（避免跨半年用户态混装）
         run: |
-          git clone --depth 1 https://github.com/YYH2913/openwrt.git openwrt
-          if ! git clone --depth 1 -b kernel74.new https://github.com/OpenWRT-fanboy/OpenW1700k.git /tmp/w1700k; then
+          if ! git clone --depth 1 -b kernel74.new https://github.com/OpenWRT-fanboy/OpenW1700k.git openwrt; then
             echo "kernel74.new 不存在，尝试拉取 kernel74 分支..."
-            git clone --depth 1 -b kernel74 https://github.com/OpenWRT-fanboy/OpenW1700k.git /tmp/w1700k
+            git clone --depth 1 -b kernel74 https://github.com/OpenWRT-fanboy/OpenW1700k.git openwrt
           fi
-          rm -rf openwrt/target/linux/airoha openwrt/target/linux/generic
-          cp -rf /tmp/w1700k/target/linux/airoha openwrt/target/linux/
-          cp -rf /tmp/w1700k/target/linux/generic openwrt/target/linux/
-          for f in /tmp/w1700k/include/kernel-7.4*; do
-            [ -e "$f" ] && cp -rf "$f" openwrt/include/
-          done
-          if [ -d "/tmp/w1700k/package/kernel/mac80211" ]; then
-            rm -rf openwrt/package/kernel/mac80211
-            cp -rf /tmp/w1700k/package/kernel/mac80211 openwrt/package/kernel/
-          fi
-          if [ -d "/tmp/w1700k/package/kernel/mt76" ]; then
-            rm -rf openwrt/package/kernel/mt76
-            cp -rf /tmp/w1700k/package/kernel/mt76 openwrt/package/kernel/
-          fi
-          rm -rf /tmp/w1700k
 
       - name: 4. 更新 Feeds、集成 MLO 与双主题，并固化开机无线驱动加载顺序
         working-directory: openwrt
@@ -61,7 +45,7 @@ jobs:
           git clone --depth 1 https://github.com/YYH2913/luci-app-mlo.git package/custom/luci-app-mlo || true
           git clone --depth 1 https://github.com/zzsj0928/luci-theme-liquid.git package/custom/luci-theme-liquid
           git clone --depth 1 https://github.com/rchen14b/luci-theme-glass.git package/custom/luci-theme-glass || true
-          ./scripts/feeds install -a -f
+          ./scripts/feeds install -a
 
           mkdir -p files/etc/uci-defaults
           cat << 'EOF' > files/etc/uci-defaults/99-liquid-default
@@ -99,7 +83,6 @@ jobs:
           python3 - << 'EOF'
           import pathlib, re, urllib.request
 
-          # 0. 自动同步 Linux 7.4 正式版 SHA256（若已存在 kernel-7.4）
           candidates = list(pathlib.Path(".").glob("**/kernel-7.4"))
           if candidates:
               k74 = candidates[0]
@@ -119,7 +102,6 @@ jobs:
           else:
               print("WARN: kernel-7.4 not found in tree, keeping kernel version from OpenW1700k.")
 
-          # 1. 解锁 US/CN 30dBm 发射功率与 6GHz 320MHz 频宽
           db_files = list(pathlib.Path("package/firmware/wireless-regdb").glob("**/db.txt"))
           unlock_block = """
           country US: DFS-FCC
@@ -142,7 +124,6 @@ jobs:
               txt = re.sub(r"country (US|CN):.*?(?=\ncountry |\Z)", "", txt, flags=re.S)
               f.write_text(txt.rstrip() + "\n" + unlock_block)
 
-          # 2. hostapd 跳过雷达 CAC 等待
           for mk in pathlib.Path("package/network/services/hostapd").glob("Makefile"):
               s = mk.read_text(errors="ignore")
               if "src/ap/dfs.c" not in s and "define Build/Prepare" in s:
@@ -150,7 +131,6 @@ jobs:
                   s = s.replace("define Build/Prepare\n", "define Build/Prepare\n" + patch_cmd)
                   mk.write_text(s)
 
-          # 3. 兼容 Linux 7.4 内核模块路径变更（如 libsha3.ko）并防止缺省 .ko 报错
           for mod_mk in pathlib.Path("package/kernel/linux/modules").glob("*.mk"):
               cm = mod_mk.read_text(errors="ignore")
               cm = cm.replace(
@@ -164,7 +144,6 @@ jobs:
               )
               mod_mk.write_text(cm)
 
-          # 4. 修复 mac80211 在 7.x 下可能缺失 mac_pton.h 的编译错误
           mac_mk = pathlib.Path("package/kernel/mac80211/Makefile")
           if mac_mk.exists():
               ms = mac_mk.read_text(errors="ignore")
@@ -173,7 +152,6 @@ jobs:
                   ms = ms.replace("define Build/Prepare\n", "define Build/Prepare\n" + inj)
                   mac_mk.write_text(ms)
 
-          # 5. 移除 GCC 14 / 新版 dtc 不支持的旧参数
           img_mk = pathlib.Path("include/image.mk")
           if img_mk.exists():
               im = img_mk.read_text(errors="ignore")
@@ -181,10 +159,9 @@ jobs:
               img_mk.write_text(im)
           EOF
 
-          # 6. 屏蔽无需且缺失 U-Boot 依赖的 chainload-uboot.itb 打包项
           sed -i 's/chainload-uboot.itb//g' target/linux/airoha/image/an7581.mk || true
 
-      - name: 6. 合并配置（开启 ccache 与全功能插件）并下载源码包
+      - name: 6. 合并配置（开启 ccache 与全功能插件，关闭 IGNORE_ERRORS）并下载源码包
         working-directory: openwrt
         run: |
           rm -rf package/network/utils/linux-atm
@@ -192,7 +169,7 @@ jobs:
           cat << 'EOF' >> .config
           CONFIG_CCACHE=y
           CONFIG_TESTING_KERNEL=y
-          CONFIG_IGNORE_ERRORS=y
+          # CONFIG_IGNORE_ERRORS is not set
           CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
           CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
           CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
@@ -222,7 +199,6 @@ jobs:
           restore-keys: |
             ccache-xr1710g-7.4-${{ hashFiles('seed.config') }}-
             ccache-xr1710g-7.4-
-            ccache-xr1710g-7.3.9-
 
       - name: 8. 前哨验证（工具链、内核、mac80211 符号表校验与 mt76 驱动）
         working-directory: openwrt
@@ -276,10 +252,33 @@ jobs:
             }
           fi
 
+      - name: 9.5. 校验 ABI 与核心包版本一致性
+        working-directory: openwrt
+        run: |
+          MANIFEST="$(ls bin/targets/airoha/an7581/*.manifest | head -n 1)"
+          echo "Checking manifest: $MANIFEST"
+
+          UBUS_CNT="$(grep -cE '^libubus[0-9]+' "$MANIFEST" || true)"
+          UCODE_CNT="$(grep -cE '^libucode[0-9]+' "$MANIFEST" || true)"
+
+          if [ "$UBUS_CNT" -gt 1 ]; then
+            echo "::error::检测到多套 libubus ABI 共存！"
+            grep -E '^libubus|^ubus' "$MANIFEST"
+            exit 1
+          fi
+          if [ "$UCODE_CNT" -gt 1 ]; then
+            echo "::error::检测到多套 libucode ABI 共存！"
+            grep -E '^libucode|^ucode' "$MANIFEST"
+            exit 1
+          fi
+
+          echo "=== 核心控制面版本快照 ==="
+          grep -E '^(netifd|ubus|ubusd|libubus|ucode|libucode|wpad|dnsmasq|procd)' "$MANIFEST" || true
+
       - name: 10. 打包并上传固件产物 (Artifacts)
         uses: actions/upload-artifact@v4
         with:
-          name: XR1710G-YYH-7.4-LiquidGlass-${{ github.run_number }}
+          name: XR1710G-7.4-LiquidGlass-${{ github.run_number }}
           path: |
             openwrt/bin/targets/airoha/an7581/*.itb
             openwrt/bin/targets/airoha/an7581/*.bin
@@ -290,10 +289,10 @@ jobs:
       - name: 11. 自动发布固件到仓库 Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v-yyh-7.4-liquid-${{ github.run_number }}
-          name: XR1710G YYH2913 OpenWrt 7.4 (Liquid Glass + MLO + 30dBm) #${{ github.run_number }}
+          tag_name: v-7.4-liquid-${{ github.run_number }}
+          name: XR1710G OpenWrt 7.4 (Liquid Glass + MLO + 30dBm) #${{ github.run_number }}
           body: |
-            - **源码底座**: `YYH2913/openwrt` + `OpenWRT-fanboy/OpenW1700k` (`kernel74.new`/`kernel74` Linux 7.4)
+            - **源码底座**: `OpenWRT-fanboy/OpenW1700k` (`kernel74.new`/`kernel74` Linux 7.4 完整树)
             - **目标硬件**: Gemtek XR1710G (`airoha/an7581`)
             - **界面与插件**: `luci-theme-liquid` 液态玻璃默认主题（内置 `luci-theme-glass` 可选） + `luci-app-mlo` + `ttyd` + `UPnP`
             - **无线特性**: 内置 `/etc/modules.d/50-wifi-mt7996` 固化加载顺序 + 开机自动启用三频无线 + Wi-Fi 7 三频 MLO + 6GHz 320MHz 30dBm 解锁 + 跳过 CAC
