@@ -164,6 +164,58 @@ jobs:
 
           sed -i 's/chainload-uboot.itb//g' target/linux/airoha/image/an7581.mk || true
 
+      - name: 5.5. 核对 OpenWrt 25.12.7（2026-12-21）安全修复基线
+        working-directory: openwrt
+        run: |
+          python3 - << 'EOF'
+          import pathlib, re, sys
+
+          def pkg_value(path, key):
+              text = pathlib.Path(path).read_text(encoding="utf-8")
+              match = re.search(rf"^{re.escape(key)}\s*:?=\s*(\S+)", text, re.M)
+              if not match:
+                  raise SystemExit(f"missing {key} in {path}")
+              return match.group(1)
+
+          print("=== OpenWrt 25.12.7 security baseline audit (no base/feed switch) ===")
+          expected = {
+              "ubus": ("package/system/ubus/Makefile", "PKG_SOURCE_VERSION",
+                       "faa929a7e720815e972768ce1bb04c4e572a1332",
+                       "GHSA-788h-w5m4-j5xv is fixed in uhttpd, not ubus"),
+              "uhttpd": ("package/network/services/uhttpd/Makefile", "PKG_SOURCE_VERSION",
+                         "93b05e0b65d91c23c5aa8fdde378df1f174ec71d",
+                         "contains GHSA-788h-w5m4-j5xv and GHSA-p2hf-3hpj-hfpc"),
+              "procd": ("package/system/procd/Makefile", "PKG_SOURCE_VERSION",
+                        "e9c33ebee813ec41021537ec912969db541d8665",
+                        "contains GHSA-prm4-4v9v-r56r and GHSA-mj72-jhc6-x82j"),
+              "hostapd": ("package/network/services/hostapd/Makefile", "PKG_SOURCE_VERSION",
+                          "96e58eab7e597c0e4ba5cc5a931df9b4b20057e6",
+                          "contains w1.fi advisories 2026-2 through 2026-5"),
+          }
+          bad = []
+          for name, (path, key, fixed, note) in expected.items():
+              actual = pkg_value(path, key)
+              ok = actual == fixed
+              print(f"{name}: {actual} {'OK' if ok else 'MISMATCH'} ({note})")
+              if not ok:
+                  bad.append(f"{name} pin {actual} is not the verified fixed revision {fixed}")
+
+          mini = pathlib.Path("feeds/packages/net/miniupnpd/Makefile").read_text(encoding="utf-8")
+          match = re.search(r"^PKG_VERSION:=(\S+)", mini, re.M)
+          if not match:
+              raise SystemExit("missing PKG_VERSION in miniupnpd feed Makefile")
+          version_text = match.group(1)
+          version = tuple(int(part) for part in version_text.split("."))
+          fixed_mini = version >= (2, 3, 10)
+          print(f"miniupnpd: {version_text} {'OK' if fixed_mini else 'MISMATCH'} (CVE-2026-5720 fixed in upstream 2.3.10+)")
+          if not fixed_mini:
+              bad.append(f"miniupnpd {version_text} is older than 2.3.10")
+
+          if bad:
+              print("Security baseline mismatch: " + "; ".join(bad), file=sys.stderr)
+              sys.exit(1)
+          EOF
+
       - name: 6. 合并配置（开启 ccache 与全功能插件，关闭 IGNORE_ERRORS）并下载源码包
         working-directory: openwrt
         run: |
@@ -276,7 +328,7 @@ jobs:
           fi
 
           echo "=== 核心控制面版本快照 ==="
-          grep -E '^(netifd|ubus|ubusd|libubus|ucode|libucode|wpad|dnsmasq|procd)' "$MANIFEST" || true
+          grep -E '^(netifd|ubus|ubusd|libubus|ucode|libucode|wpad|dnsmasq|procd|uhttpd|hostapd|miniupnpd)' "$MANIFEST" || true
 
       - name: 10. 打包并上传固件产物 (Artifacts)
         uses: actions/upload-artifact@v4
@@ -296,6 +348,7 @@ jobs:
           name: XR1710G OpenWrt 7.4 (Liquid Glass + MLO + 30dBm) #${{ github.run_number }}
           body: |
             - **源码底座**: `OpenWRT-fanboy/OpenW1700k` (`kernel74.new`/`kernel74` Linux 7.4 完整树)
+            - **安全基线**: 对齐 OpenWrt 25.12.7（2026-12-21）公告核对；uhttpd `93b05e0b`、procd `e9c33ebe`、hostapd `96e58eab`（wpad-mbedtls r5）与 miniupnpd `2.3.11` 已包含对应修复，Linux 7.4 已含三个 Airoha CVE 修复
             - **目标硬件**: Gemtek XR1710G (`airoha/an7581`)
             - **界面与插件**: `luci-theme-liquid` 液态玻璃默认主题（内置 `luci-theme-glass` 可选） + `luci-app-mlo` + `ttyd` + `UPnP`
             - **无线特性**: 内置 `/etc/modules.d/50-wifi-mt7996` 固化加载顺序 + 开机自动启用三频无线 + Wi-Fi 7 三频 MLO + 6GHz 320MHz 30dBm 解锁 + 跳过 CAC
